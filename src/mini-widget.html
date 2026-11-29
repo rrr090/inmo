@@ -3,7 +3,24 @@
 <head>
 <meta charset="UTF-8">
 <title>Mini Timer</title>
+<script src="theme-boot.js"></script>
 <style>
+  :root {
+    --w-bg: rgba(17, 17, 22, 0.94);
+    --w-text: #f3f4f6;
+    --w-sub: #9ca3af;
+    --w-accent: #10b981;
+    --w-danger: #ef4444;
+    --w-shadow: rgba(0, 0, 0, 0.5);
+  }
+  :root[data-theme="light"] {
+    --w-bg: rgba(255, 255, 255, 0.96);
+    --w-text: #111827;
+    --w-sub: #4b5563;
+    --w-accent: #047857;
+    --w-danger: #dc2626;
+    --w-shadow: rgba(15, 23, 42, 0.2);
+  }
   html, body {
     margin: 0; padding: 0;
     background: transparent;
@@ -15,16 +32,16 @@
   .widget {
     width: 240px;
     height: 84px;
-    background: rgba(17, 17, 22, 0.94);
-    border: 1px solid rgba(16, 185, 129, 0.5);
+    background: var(--w-bg);
+    border: 1px solid color-mix(in srgb, var(--w-accent) 50%, transparent);
     border-radius: 14px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 8px 24px var(--w-shadow);
     display: flex;
     flex-direction: column;
     justify-content: center;
     padding: 12px 16px;
     box-sizing: border-box;
-    color: #f3f4f6;
+    color: var(--w-text);
     cursor: pointer;
   }
 
@@ -41,8 +58,8 @@
 
   .dot {
     width: 8px; height: 8px; border-radius: 50%;
-    background: #10b981;
-    box-shadow: 0 0 8px #10b981;
+    background: var(--w-accent);
+    box-shadow: 0 0 8px var(--w-accent);
     animation: pulse 1.2s infinite ease-in-out;
     margin-right: 8px;
     flex-shrink: 0;
@@ -62,7 +79,7 @@
 
   .course {
     font-size: 11px;
-    color: #9ca3af;
+    color: var(--w-sub);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -71,9 +88,9 @@
   }
 
   .stop-btn {
-    background: rgba(239, 68, 68, 0.15);
-    border: 1px solid rgba(239, 68, 68, 0.5);
-    color: #ef4444;
+    background: color-mix(in srgb, var(--w-danger) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--w-danger) 50%, transparent);
+    color: var(--w-danger);
     border-radius: 6px;
     font-size: 10px;
     font-weight: 700;
@@ -81,7 +98,7 @@
     padding: 5px 9px;
     cursor: pointer;
   }
-  .stop-btn:hover { background: rgba(239, 68, 68, 0.3); }
+  .stop-btn:hover { background: color-mix(in srgb, var(--w-danger) 30%, transparent); }
 </style>
 </head>
 <body>

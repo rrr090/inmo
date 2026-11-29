@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <title>INMO</title>
   <link rel="icon" href="data:,">
+  <script src="theme-boot.js"></script>
 
   <!-- Latin and Latin Extended only; other scripts fall back to the system font. -->
   <link href="../node_modules/@fontsource/jetbrains-mono/latin-700.css" rel="stylesheet">
@@ -291,6 +292,24 @@
       <div class="section-box account-box">
         <h3 class="label-with-icon"><span data-icon="user" data-size="16"></span>Account</h3>
         <div id="account-body"></div>
+      </div>
+
+      <div class="section-box">
+        <h3>Appearance</h3>
+        <div class="setting-row appearance-row">
+          <div class="setting-row-info">
+            <span class="setting-row-icon" data-icon="sparkles"></span>
+            <div>
+              <div class="setting-row-title">Theme</div>
+              <div class="setting-row-desc">System follows the light or dark setting in Windows.</div>
+            </div>
+          </div>
+          <div class="seg-group" role="group" aria-label="Theme">
+            <button type="button" class="seg-btn" data-theme-choice="system" onclick="setTheme('system')">System</button>
+            <button type="button" class="seg-btn" data-theme-choice="light" onclick="setTheme('light')">Light</button>
+            <button type="button" class="seg-btn" data-theme-choice="dark" onclick="setTheme('dark')">Dark</button>
+          </div>
+        </div>
       </div>
 
       <div class="section-box">

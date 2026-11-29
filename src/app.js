@@ -17,10 +17,12 @@ import * as today from './today.js';
 import { initAccount, wireAccount } from './account.js';
 import { initSync, scheduleSync, syncNow } from './sync.js';
 import { initFriends, showFriendsPage, friendsDataChanged } from './friends.js';
+import { loadTheme, setTheme } from './theme.js';
 
 async function init() {
   renderIcons();
   try {
+    await loadTheme();
     await settings.loadTimerSettings();
     const remembered = await window.api.getSetting('active_course_id');
     if (remembered) state.activeCourseId = remembered;
@@ -44,6 +46,7 @@ async function init() {
     initSync();
     // Goals or Pomodoro lengths changed on another computer.
     window.addEventListener('settings-synced', async () => {
+      await loadTheme();
       await settings.loadTimerSettings();
       renderModeTabs();
       if (document.getElementById('settings-page')?.classList.contains('active')) await settings.renderSettingsPage();
@@ -97,6 +100,7 @@ document.addEventListener('keydown', (event) => {
 
 Object.assign(window, {
   switchPage,
+  setTheme,
   switchToTimerPage: () => switchPage('timer-page'),
   toggleTimer,
   togglePause,

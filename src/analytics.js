@@ -5,9 +5,33 @@ import { showToast } from './notify.js';
 import { state, activeCourses, reloadData } from './state.js';
 import { escapeHtml, formatHM, formatCompact, localDateKey, parseDateKey, addDays, daysBack, fmtDay, weekdayIndex, emptyState, errorText } from './format.js';
 import { SUBJECT_COLORS, OTHER_COLOR, courseColor, allTerms } from './colors.js';
+import { cssVar } from './theme.js';
 
-const CHART_SURFACE = '#181820';
-const GRID_COLOR = 'rgba(255,255,255,0.04)';
+// #rgb or #rrggbb at an opacity, for canvas drawing.
+function withAlpha(hex, a) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex);
+  if (!m) return hex;
+  const digits = m[1].length === 3 ? m[1].replace(/./g, c => c + c) : m[1];
+  const n = Number.parseInt(digits, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
+// The charts' colors in the current theme (index.css variables), read each
+// time they're drawn; a theme change redraws them.
+function chartColors() {
+  const accent = cssVar('--accent');
+  return {
+    surface: cssVar('--bg-card'),
+    grid: withAlpha(cssVar('--overlay'), 0.05),
+    text: cssVar('--text-sub'),
+    accent,
+    accentFill: withAlpha(accent, 0.1),
+    accentHover: cssVar('--accent-hover'),
+    previous: withAlpha(cssVar('--text-sub'), 0.45),
+    goal: withAlpha(cssVar('--text-main'), 0.4),
+    average: cssVar('--accent-deep'),
+  };
+}
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const WEEKDAYS_FULL = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -81,7 +105,6 @@ function loadChartJs() {
     script.src = '../vendor/chart.js/dist/chart.umd.min.js';
     script.onload = () => {
       Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
-      Chart.defaults.color = '#9ca3af';
       resolve();
     };
     script.onerror = () => {
@@ -312,6 +335,8 @@ function referenceLine(label, secs, count, style) {
 function renderTrendChart() {
   const canvas = document.getElementById('focusTrendChart');
   if (!canvas) return;
+  const colors = chartColors();
+  Chart.defaults.color = colors.text;
 
   const range = analyticsRange;
   const days = daysBack(range);
@@ -342,7 +367,7 @@ function renderTrendChart() {
         secs,
         backgroundColor: series.color,
         // A 2px surface-colored top edge separates stacked segments.
-        borderColor: CHART_SURFACE,
+        borderColor: colors.surface,
         borderWidth: { top: 2 },
         borderSkipped: 'bottom',
         maxBarThickness: 32,
@@ -356,14 +381,14 @@ function renderTrendChart() {
       label: 'Hours studied',
       data: totalSecs.map(s => s / 3600),
       secs: totalSecs,
-      borderColor: '#10b981',
-      backgroundColor: 'rgba(16, 185, 129, 0.1)',
+      borderColor: colors.accent,
+      backgroundColor: colors.accentFill,
       borderWidth: 3,
       fill: true,
       // Monotone never overshoots, so the curve can't imply more hours than any
       // day actually had (or dip under zero) around a big spike.
       cubicInterpolationMode: 'monotone',
-      pointBackgroundColor: '#10b981',
+      pointBackgroundColor: colors.accent,
       pointRadius: range === 7 ? 4 : range === 30 ? 2 : 0,
       pointHoverRadius: 5,
       stack: 'main',
@@ -378,7 +403,7 @@ function renderTrendChart() {
       data: prevSecs.map(s => s / 3600),
       secs: prevSecs,
       dates: prevDays,
-      borderColor: 'rgba(156, 163, 175, 0.45)',
+      borderColor: colors.previous,
       borderWidth: 1.5,
       fill: false,
       cubicInterpolationMode: 'monotone',
@@ -392,7 +417,7 @@ function renderTrendChart() {
   }
 
   datasets.push(referenceLine(`Daily goal (${formatCompact(state.dailyGoalSecs)})`, state.dailyGoalSecs, range, {
-    borderColor: 'rgba(243, 244, 246, 0.4)',
+    borderColor: colors.goal,
     borderWidth: 1.5,
     borderDash: [2, 4],
     stack: 'goal',
@@ -403,7 +428,7 @@ function renderTrendChart() {
     // Average over every day in the range; days without study count as 0h.
     const avgSecs = totalSecs.reduce((sum, s) => sum + s, 0) / range;
     datasets.push(referenceLine('Daily average', avgSecs, range, {
-      borderColor: '#047857',
+      borderColor: colors.average,
       borderWidth: 2,
       borderDash: [6, 6],
       stack: 'avg',
@@ -445,13 +470,13 @@ function renderTrendChart() {
         x: {
           stacked: bySubject,
           offset: bySubject,
-          grid: { color: GRID_COLOR },
+          grid: { color: colors.grid },
           ticks: { font: { size: 11 }, maxRotation: 0, autoSkip: true, maxTicksLimit: range === 7 ? 7 : 10 }
         },
         y: {
           stacked: bySubject,
           beginAtZero: true,
-          grid: { color: GRID_COLOR },
+          grid: { color: colors.grid },
           ticks: { font: { size: 11 }, callback: v => `${v}h` }
         }
       }
@@ -532,6 +557,8 @@ function renderSubjectShare() {
 function renderWeekdayChart() {
   const canvas = document.getElementById('weekdayChart');
   if (!canvas) return;
+  const colors = chartColors();
+  Chart.defaults.color = colors.text;
 
   // Average over every occurrence of each weekday since the first session,
   // so a weekday you skipped still pulls its average down.
@@ -559,8 +586,8 @@ function renderWeekdayChart() {
       datasets: [{
         label: 'Average hours',
         data: avgSecs.map(s => s / 3600),
-        backgroundColor: '#10b981',
-        hoverBackgroundColor: '#34d399',
+        backgroundColor: colors.accent,
+        hoverBackgroundColor: colors.accentHover,
         borderRadius: { topLeft: 4, topRight: 4 },
         borderSkipped: 'bottom',
         maxBarThickness: 32
@@ -585,7 +612,7 @@ function renderWeekdayChart() {
       },
       scales: {
         x: { grid: { display: false }, ticks: { font: { size: 11 } } },
-        y: { beginAtZero: true, grid: { color: GRID_COLOR }, ticks: { font: { size: 11 }, callback: v => `${v}h` } }
+        y: { beginAtZero: true, grid: { color: colors.grid }, ticks: { font: { size: 11 }, callback: v => `${v}h` } }
       }
     }
   });
@@ -791,3 +818,8 @@ export async function saveCourseGoal(courseId) {
     showToast('Could not save the goal', { message: errorText(err), type: 'error' });
   }
 }
+
+// Light or dark changed: the charts' colors are drawn in, so draw them again.
+window.addEventListener('theme-changed', () => {
+  if (isAnalyticsPageActive()) renderAnalyticsPage();
+});

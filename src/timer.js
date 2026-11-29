@@ -76,6 +76,8 @@ function applySnapshot(snap) {
     pauseBtn.setAttribute('aria-label', pauseBtn.title);
   }
   document.querySelector('.timer-section')?.classList.toggle('paused', paused);
+  // A study room sets the schedule, so the mode tabs don't apply.
+  document.querySelector('.timer-section')?.classList.toggle('in-room', !!snap.inRoom);
 
   renderTimerRing();
   renderTodayLive();
@@ -125,9 +127,15 @@ export function renderTimerRing() {
     const elapsed = snap.elapsedSecs || 0;
     const total = elapsed + (snap.shownSecs || 0);
     frac = total > 0 ? elapsed / total : 1;
-    if (onBreak) {
+    if (onBreak && snap.inRoom) {
+      captionText = 'Room break';
+      statusText = 'The next focus block starts with everyone';
+    } else if (onBreak) {
       captionText = snap.longBreak ? 'Long break' : 'Short break';
       statusText = 'The button skips the rest of the break';
+    } else if (snap.inRoom) {
+      captionText = 'Room focus block';
+      statusText = todayText;
     } else {
       captionText = `Pomodoro ${snap.pomodorosDone + 1} of ${snap.longBreakEvery}`;
       statusText = todayText;
