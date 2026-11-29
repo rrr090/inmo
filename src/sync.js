@@ -10,8 +10,13 @@ import { accountClient, currentUser } from './account.js';
 import { escapeHtml, errorText } from './format.js';
 import { measureOffset } from './servertime.js';
 
-// Local table → server table, in the order they're applied.
-const TABLES = [['courses', 'courses'], ['tasks', 'tasks'], ['study_sessions', 'sessions']];
+// Local table → server table, in the order they're applied. Settings are the
+// study ones listed in sync.rs (SYNCED_SETTINGS).
+const TABLES = [['courses', 'courses'], ['tasks', 'tasks'], ['study_sessions', 'sessions'], ['settings', 'settings']];
+// A server set up before settings synced doesn't have that table yet. Until it
+// does, settings stay on this computer and the rest syncs as before.
+const OPTIONAL = new Set(['settings']);
+const missingTable = (error) => error?.code === 'PGRST205' || error?.code === '42P01' || /could not find the table|does not exist/i.test(error?.message || '');
 const PAGE = 1000;
 const PUSH_BATCH = 500; // matches sync_pending in sync.rs
 // Downloads start a minute before the last one ended: a row written just
@@ -45,6 +50,7 @@ async function push(sb, userId) {
       const rows = pending[local] || [];
       if (!rows.length) continue;
       const { error } = await sb.from(remote).upsert(rows.map(r => ({ ...r, user_id: userId })), { onConflict: 'user_id,id' });
+      if (error && OPTIONAL.has(local) && missingTable(error)) continue;
       if (error) throw error;
       await window.api.syncMarkPushed(local, rows);
       sent += rows.length;
@@ -56,18 +62,20 @@ async function push(sb, userId) {
 
 async function pull(sb) {
   const cursors = await window.api.syncCursors();
-  let changed = 0;
+  const changed = {};
   for (const [local, remote] of TABLES) {
+    changed[local] = 0;
     let from = cursors[local] ? new Date(Date.parse(cursors[local]) - OVERLAP_MS).toISOString() : null;
     for (;;) {
       let query = sb.from(remote).select('*').order('server_ts', { ascending: true }).limit(PAGE);
       if (from) query = query.gte('server_ts', from);
       const { data, error } = await query;
+      if (error && OPTIONAL.has(local) && missingTable(error)) break;
       if (error) throw error;
       if (!data.length) break;
       const last = data[data.length - 1].server_ts;
       const result = await window.api.syncApply(local, data, last);
-      changed += result.changed;
+      changed[local] += result.changed;
       if (data.length < PAGE || last === from) break;
       from = last;
     }
@@ -93,8 +101,10 @@ export async function syncNow() {
       await measureOffset(sb);
       await push(sb, user.id);
       const changed = await pull(sb);
-      if (changed > 0) {
+      if (Object.values(changed).some(n => n > 0)) {
         quietUntil = Date.now() + 2000;
+        // Settings first: the redraw uses the daily goal and Pomodoro length.
+        if (changed.settings) window.dispatchEvent(new CustomEvent('settings-synced'));
         await reloadData();
       }
       setStatus({ state: 'ok', at: Date.now(), error: null });
@@ -120,6 +130,8 @@ function agoText(at) {
   return new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
 
+const WHAT_SYNCS = 'Subjects, tasks, sessions, goals and Pomodoro settings follow your account to other devices.';
+
 // The line on the Account card.
 export function renderSyncStatus() {
   const el = document.getElementById('sync-status');
@@ -127,8 +139,8 @@ export function renderSyncStatus() {
   let text;
   if (status.state === 'syncing') text = 'Syncing…';
   else if (status.state === 'error') text = `Couldn't sync: ${escapeHtml(status.error)}. Your data is safe on this computer and will sync later.`;
-  else if (status.at) text = `Synced ${agoText(status.at)}. Subjects, tasks and sessions follow your account to other devices.`;
-  else text = 'Subjects, tasks and sessions follow your account to other devices.';
+  else if (status.at) text = `Synced ${agoText(status.at)}. ${WHAT_SYNCS}`;
+  else text = WHAT_SYNCS;
   el.className = `section-sub account-note sync-status ${status.state}`;
   el.innerHTML = `<span>${text}</span>${status.state === 'syncing' ? '' : ' <button type="button" class="link-btn" data-action="sync">Sync now</button>'}`;
 }

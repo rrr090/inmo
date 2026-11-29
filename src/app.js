@@ -42,6 +42,12 @@ async function init() {
     initShortcuts();
     wireAccount();
     initSync();
+    // Goals or Pomodoro lengths changed on another computer.
+    window.addEventListener('settings-synced', async () => {
+      await settings.loadTimerSettings();
+      renderModeTabs();
+      if (document.getElementById('settings-page')?.classList.contains('active')) await settings.renderSettingsPage();
+    });
     initFriends();
     initAccount().then(syncNow).catch(err => console.error('Account error:', err));
     await maybeShowWeeklyReview();

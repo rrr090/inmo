@@ -2,7 +2,8 @@
 -- It is safe to run again; every statement checks what already exists.
 --
 -- An account holds a profile (a name and the friend code friends add it by)
--- and, once the app has synced, the person's subjects, tasks and sessions.
+-- and, once the app has synced, the person's subjects, tasks, sessions and
+-- timer settings.
 -- Each person can only read and change their own rows. The one exception is
 -- friends: they see each other's name and status (see "Friends" at the end).
 
@@ -166,6 +167,18 @@ $$;
 revoke all on function public.server_time_ms() from public, anon;
 grant execute on function public.server_time_ms() to authenticated;
 
+-- Settings that follow the account (the daily goal, Pomodoro lengths and the
+-- like; the app's SYNCED_SETTINGS list decides which), one row per setting.
+create table if not exists public.settings (
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  id text not null check (char_length(id) <= 64),
+  value text check (char_length(value) <= 200),
+  updated_at bigint not null,
+  deleted boolean not null default false,
+  server_ts timestamptz not null default clock_timestamp(),
+  primary key (user_id, id)
+);
+
 -- Stamps the server time on every write, keeps a row with its owner, and drops
 -- an update older than what's stored. A change time more than five minutes in
 -- the future comes from a clock set ahead (apps before 1.5 use their own
@@ -196,7 +209,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['courses', 'tasks', 'sessions'] loop
+  foreach t in array array['courses', 'tasks', 'sessions', 'settings'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from anon, authenticated', t);
     execute format('grant select, insert, update on table public.%I to authenticated', t);

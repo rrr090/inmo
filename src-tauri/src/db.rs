@@ -178,7 +178,7 @@ pub fn get_setting_value(conn: &Connection, key: &str) -> rusqlite::Result<Optio
 pub fn set_setting_value(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value IS NOT excluded.value",
         [key, value],
     )?;
     Ok(())

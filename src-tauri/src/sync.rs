@@ -3,11 +3,14 @@
 // (src/sync.js) sends those to Supabase and hands back what other devices
 // changed. Whichever change was made last wins, row by row.
 //
-// Synced: subjects, tasks and sessions. Not synced: settings, the running
-// session, and subjects' cached totals (each device adds up its own sessions).
+// Synced: subjects, tasks, sessions and the settings in `SYNCED_SETTINGS`. Not
+// synced: other settings (they belong to the computer), the running session,
+// and subjects' cached totals (each device adds up its own sessions).
 //
 // Bookkeeping, added by `migrate`:
-// - `updated_at` (Unix ms) on each synced row: when it last changed.
+// - `updated_at` (Unix ms) on each synced row: when it last changed. 0 means
+//   not changed here since syncing began (settings saved before 1.5), which
+//   loses to any change from the account.
 // - `sync_dirty`: 1 while a local change hasn't been uploaded.
 // - `study_sessions.uid`: a random id, since the integer ids clash between devices.
 // - `sync_tombstones`: rows deleted here, until the delete is uploaded.
@@ -39,10 +42,40 @@ pub struct Table {
     // Columns sent to the server, the key first. A change to any of them
     // (other than the key) counts as a local edit.
     pub columns: &'static [&'static str],
+    // Only rows whose key is in this list are synced, if there is one.
+    pub only: Option<&'static [&'static str]>,
 }
 
+impl Table {
+    // An SQL condition: `column` is one of the synced keys (always true if all are).
+    fn synced(&self, column: &str) -> String {
+        match self.only {
+            Some(keys) => {
+                let list: Vec<String> = keys.iter().map(|k| format!("'{k}'")).collect();
+                format!("{column} IN ({})", list.join(", "))
+            }
+            None => "1".into(),
+        }
+    }
+}
+
+// Settings that follow the account: how a person likes to study. The rest
+// (tray, notifications, idle detection, shortcut, autostart, the floating
+// timer, the picked subject and mode) belong to the computer.
+pub const SYNCED_SETTINGS: &[&str] = &[
+    "pomodoro_focus_min",
+    "pomodoro_short_break_min",
+    "pomodoro_long_break_min",
+    "pomodoro_long_break_every",
+    "pomodoro_auto_continue",
+    "pomodoro_sound",
+    "daily_goal_min",
+    "weekly_review",
+    "theme",
+];
+
 // In the order remote changes are applied: subjects before what belongs to them.
-pub const TABLES: [Table; 3] = [
+pub const TABLES: [Table; 4] = [
     Table {
         name: "courses",
         key: "id",
@@ -57,17 +90,21 @@ pub const TABLES: [Table; 3] = [
             "term",
             "color",
         ],
+        only: None,
     },
     Table {
         name: "tasks",
         key: "id",
         columns: &["id", "course_id", "text", "completed", "due_date", "position", "completed_at"],
+        only: None,
     },
     Table {
         name: "study_sessions",
         key: "uid",
         columns: &["uid", "course_id", "duration", "created_at", "note", "task_id"],
+        only: None,
     },
+    Table { name: "settings", key: "key", columns: &["key", "value"], only: Some(SYNCED_SETTINGS) },
 ];
 
 fn table(name: &str) -> Result<&'static Table, String> {
@@ -83,6 +120,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE study_sessions ADD COLUMN updated_at INTEGER",
         "ALTER TABLE study_sessions ADD COLUMN sync_dirty INTEGER DEFAULT 1",
         "ALTER TABLE study_sessions ADD COLUMN uid TEXT",
+        "ALTER TABLE settings ADD COLUMN updated_at INTEGER",
+        "ALTER TABLE settings ADD COLUMN sync_dirty INTEGER DEFAULT 1",
     ] {
         if let Err(e) = conn.execute(sql, []) {
             if !e.to_string().to_lowercase().contains("duplicate column") {
@@ -103,7 +142,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
          CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_uid ON study_sessions(uid);
          UPDATE courses SET updated_at = {NOW_MS} WHERE updated_at IS NULL;
          UPDATE tasks SET updated_at = {NOW_MS} WHERE updated_at IS NULL;
-         UPDATE study_sessions SET updated_at = {NOW_MS} WHERE updated_at IS NULL;"
+         UPDATE study_sessions SET updated_at = {NOW_MS} WHERE updated_at IS NULL;
+         UPDATE settings SET updated_at = 0 WHERE updated_at IS NULL;"
     ))?;
     for t in &TABLES {
         let edited: Vec<&str> = t.columns.iter().copied().filter(|c| *c != t.key).collect();
@@ -112,24 +152,26 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             "DROP TRIGGER IF EXISTS sync_{name}_insert;
              DROP TRIGGER IF EXISTS sync_{name}_update;
              DROP TRIGGER IF EXISTS sync_{name}_delete;
-             CREATE TRIGGER sync_{name}_insert AFTER INSERT ON {name} WHEN {NOT_APPLYING}
+             CREATE TRIGGER sync_{name}_insert AFTER INSERT ON {name} WHEN {NOT_APPLYING} AND {new_synced}
              BEGIN
                UPDATE {name} SET {fill_uid}updated_at = MAX(COALESCE(NEW.updated_at, 0) + 1, {NOW_MS}), sync_dirty = 1
                  WHERE rowid = NEW.rowid;
                DELETE FROM sync_tombstones WHERE tbl = '{name}' AND id = NEW.{key};
              END;
-             CREATE TRIGGER sync_{name}_update AFTER UPDATE OF {edited} ON {name} WHEN {NOT_APPLYING}
+             CREATE TRIGGER sync_{name}_update AFTER UPDATE OF {edited} ON {name} WHEN {NOT_APPLYING} AND {new_synced}
              BEGIN
                UPDATE {name} SET updated_at = MAX(COALESCE(OLD.updated_at, 0) + 1, {NOW_MS}), sync_dirty = 1
                  WHERE rowid = NEW.rowid;
              END;
-             CREATE TRIGGER sync_{name}_delete AFTER DELETE ON {name} WHEN {NOT_APPLYING} AND OLD.{key} IS NOT NULL
+             CREATE TRIGGER sync_{name}_delete AFTER DELETE ON {name} WHEN {NOT_APPLYING} AND OLD.{key} IS NOT NULL AND {old_synced}
              BEGIN
                INSERT OR REPLACE INTO sync_tombstones (tbl, id, deleted_at) VALUES ('{name}', OLD.{key}, MAX(COALESCE(OLD.updated_at, 0) + 1, {NOW_MS}));
              END;",
             name = t.name,
             key = t.key,
             edited = edited.join(", "),
+            new_synced = t.synced(&format!("NEW.{}", t.key)),
+            old_synced = t.synced(&format!("OLD.{}", t.key)),
         ))?;
     }
     // The triggers are made afresh on every launch, so a changed definition
@@ -153,7 +195,7 @@ pub fn link_account(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> 
     }
     let tx = conn.unchecked_transaction()?;
     for t in &TABLES {
-        tx.execute(&format!("UPDATE {} SET sync_dirty = 1", t.name), [])?;
+        tx.execute(&format!("UPDATE {} SET sync_dirty = 1 WHERE {}", t.name, t.synced(t.key)), [])?;
     }
     tx.execute("DELETE FROM sync_meta WHERE key LIKE 'cursor:%'", [])?;
     tx.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('user_id', ?)", [user_id])?;
@@ -182,7 +224,11 @@ pub fn pending(conn: &Connection, limit: i64) -> rusqlite::Result<Value> {
         let cols = t.columns.join(", ");
         let rows = query_json(
             conn,
-            &format!("SELECT {cols}, updated_at FROM {} WHERE sync_dirty = 1 ORDER BY rowid LIMIT ?", t.name),
+            &format!(
+                "SELECT {cols}, updated_at FROM {} WHERE sync_dirty = 1 AND {} ORDER BY rowid LIMIT ?",
+                t.name,
+                t.synced(t.key)
+            ),
             &[&limit],
         )?;
         let mut list: Vec<Value> = rows.iter().map(|r| to_remote(t, r)).collect();
@@ -262,6 +308,9 @@ pub fn apply_remote(conn: &Connection, table_name: &str, rows: &[Value]) -> Resu
     let mut changed = 0;
     for row in rows {
         let Some(id) = row["id"].as_str() else { continue };
+        if t.only.is_some_and(|keys| !keys.contains(&id)) {
+            continue;
+        }
         let remote_at = row["updated_at"].as_i64().unwrap_or(0);
         let local: Option<(i64, Option<String>, i64)> = tx
             .query_row(
@@ -269,7 +318,7 @@ pub fn apply_remote(conn: &Connection, table_name: &str, rows: &[Value]) -> Resu
                     "SELECT COALESCE(updated_at, 0), {course}, {dur} FROM {} WHERE {} = ?",
                     t.name,
                     t.key,
-                    course = if t.name == "courses" { "NULL" } else { "course_id" },
+                    course = if matches!(t.name, "tasks" | "study_sessions") { "course_id" } else { "NULL" },
                     dur = if sessions { "COALESCE(duration, 0)" } else { "0" },
                 ),
                 [id],
@@ -287,7 +336,8 @@ pub fn apply_remote(conn: &Connection, table_name: &str, rows: &[Value]) -> Resu
         if tombstone.is_some_and(|at| at >= remote_at) {
             continue;
         }
-        if local.as_ref().is_some_and(|(at, _, _)| *at >= remote_at) {
+        // 0: never changed here since syncing began, so the account's value wins.
+        if local.as_ref().is_some_and(|(at, _, _)| *at > 0 && *at >= remote_at) {
             continue;
         }
 
@@ -402,7 +452,12 @@ pub fn before_restore(conn: &Connection) -> rusqlite::Result<BeforeRestore> {
     let meta = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
     let mut keys = Vec::new();
     for t in &TABLES {
-        let mut stmt = conn.prepare(&format!("SELECT {key} FROM {} WHERE {key} IS NOT NULL", t.name, key = t.key))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {key} FROM {} WHERE {key} IS NOT NULL AND {}",
+            t.name,
+            t.synced(t.key),
+            key = t.key
+        ))?;
         let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
         keys.push((t, ids));
     }
@@ -420,7 +475,11 @@ pub fn after_restore(conn: &Connection, before: &BeforeRestore) -> rusqlite::Res
     }
     for (t, ids) in &before.keys {
         tx.execute(
-            &format!("UPDATE {} SET updated_at = MAX(COALESCE(updated_at, 0) + 1, {NOW_MS}), sync_dirty = 1", t.name),
+            &format!(
+                "UPDATE {} SET updated_at = MAX(COALESCE(updated_at, 0) + 1, {NOW_MS}), sync_dirty = 1 WHERE {}",
+                t.name,
+                t.synced(t.key)
+            ),
             [],
         )?;
         let mut gone = tx.prepare(&format!(
@@ -678,6 +737,57 @@ mod tests {
             one::<String>(&conn, "SELECT value FROM sync_meta WHERE key = 'clock_offset_ms'"),
             MAX_OFFSET_MS.to_string()
         );
+    }
+
+    fn setting(key: &str, value: &str, at: i64) -> Value {
+        json!({ "id": key, "value": value, "updated_at": at, "deleted": false })
+    }
+
+    #[test]
+    fn only_study_settings_are_synced() {
+        let conn = db();
+        crate::db::set_setting_value(&conn, "daily_goal_min", "90").unwrap();
+        crate::db::set_setting_value(&conn, "close_to_tray", "true").unwrap();
+        let p = pending(&conn, 100).unwrap();
+        let keys: Vec<Value> = rows(&p, "settings").iter().map(|r| r["id"].clone()).collect();
+        assert_eq!(keys, vec![json!("daily_goal_min")]);
+        assert_eq!(rows(&p, "settings")[0]["value"], json!("90"));
+        push_all(&conn);
+
+        // Saving the same value again isn't a change.
+        crate::db::set_setting_value(&conn, "daily_goal_min", "90").unwrap();
+        assert!(rows(&pending(&conn, 100).unwrap(), "settings").is_empty());
+        // Neither is deleting a setting that isn't synced, nor linking an account.
+        conn.execute("DELETE FROM settings WHERE key = 'close_to_tray'", []).unwrap();
+        link_account(&conn, "user-1").unwrap();
+        assert_eq!(rows(&pending(&conn, 100).unwrap(), "settings").len(), 1);
+
+        // The account can't change settings that belong to the computer.
+        let remote = [setting("close_to_tray", "true", wall_ms()), setting("pomodoro_focus_min", "50", wall_ms())];
+        assert_eq!(apply_remote(&conn, "settings", &remote).unwrap(), 1);
+        assert_eq!(crate::db::get_setting_value(&conn, "close_to_tray").unwrap(), None);
+        assert_eq!(crate::db::get_setting_value(&conn, "pomodoro_focus_min").unwrap().as_deref(), Some("50"));
+    }
+
+    #[test]
+    fn settings_saved_before_syncing_lose_to_the_account() {
+        let conn = db();
+        // Saved by an older version: no change time yet.
+        conn.execute("DROP TRIGGER sync_settings_insert", []).unwrap();
+        conn.execute("INSERT INTO settings (key, value, updated_at) VALUES ('daily_goal_min', '60', NULL)", [])
+            .unwrap();
+        crate::db::migrate(&conn).unwrap();
+        assert_eq!(one::<i64>(&conn, "SELECT updated_at FROM settings"), 0);
+        // Uploaded in case the account has none, but the account's value wins,
+        // even one also saved before syncing (two computers upgrading).
+        assert_eq!(rows(&pending(&conn, 100).unwrap(), "settings").len(), 1);
+        assert_eq!(apply_remote(&conn, "settings", &[setting("daily_goal_min", "180", 0)]).unwrap(), 1);
+        assert_eq!(crate::db::get_setting_value(&conn, "daily_goal_min").unwrap().as_deref(), Some("180"));
+
+        // Once changed here, it's an ordinary newest-wins row.
+        crate::db::set_setting_value(&conn, "daily_goal_min", "120").unwrap();
+        assert_eq!(apply_remote(&conn, "settings", &[setting("daily_goal_min", "30", 1)]).unwrap(), 0);
+        assert_eq!(crate::db::get_setting_value(&conn, "daily_goal_min").unwrap().as_deref(), Some("120"));
     }
 
     #[test]
