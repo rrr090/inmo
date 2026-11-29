@@ -2,7 +2,7 @@
   "name": "inmo",
   "description": "academic tracker",
   "author": "rrr090",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "scripts": {
     "start": "tauri dev",
     "build": "tauri build"
