@@ -258,6 +258,7 @@ pub fn run() {
             commands::set_setting,
             commands::timer_get,
             commands::timer_start,
+            commands::timer_start_room,
             commands::timer_stop,
             commands::timer_pause,
             commands::timer_resume,

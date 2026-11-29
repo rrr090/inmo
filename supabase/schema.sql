@@ -621,3 +621,329 @@ begin
   end loop;
 end;
 $$;
+
+-- ---------- Study rooms ----------
+--
+-- Studying together: a room is a shared Pomodoro schedule (focus and break
+-- lengths from a start time) that everyone in it follows with their own timer,
+-- each on their own subject. Sessions stay private; members see each other's
+-- name and whether they're in a session right now, even if they aren't friends
+-- with each other (the app says so before joining).
+--
+-- The host invites friends; an invited friend joins or declines. Someone is in
+-- one room at a time. A room ends when its last member leaves, or once nobody
+-- in it has studied for 15 minutes (apps closed without leaving).
+-- Like friendships, the tables are only reached through the functions below.
+
+create table if not exists public.rooms (
+  id uuid primary key default gen_random_uuid(),
+  host uuid not null references auth.users (id) on delete cascade,
+  focus_min smallint not null check (focus_min between 5 and 120),
+  break_min smallint not null check (break_min between 0 and 60),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz
+);
+
+-- An invite until joined_at is set; left_at once they leave.
+create table if not exists public.room_members (
+  room_id uuid not null references public.rooms (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  invited_by uuid references auth.users (id) on delete set null,
+  invited_at timestamptz not null default now(),
+  joined_at timestamptz,
+  left_at timestamptz,
+  primary key (room_id, user_id)
+);
+
+create unique index if not exists room_members_one_room on public.room_members (user_id)
+  where joined_at is not null and left_at is null;
+create index if not exists rooms_host on public.rooms (host);
+alter table public.rooms enable row level security;
+alter table public.room_members enable row level security;
+revoke all on table public.rooms from anon, authenticated;
+revoke all on table public.room_members from anon, authenticated;
+
+-- Whether someone's status (see statuses) says they're in a session, and was
+-- sent within `fresh`.
+create or replace function public.room_member_live(member uuid, fresh interval)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select s.updated_at > now() - fresh and (s.studying or s.on_break)
+    from public.statuses s where s.user_id = member
+  ), false);
+$$;
+
+-- A room is open until it's ended, or until 15 minutes pass with nobody in it
+-- studying (a new room gets those 15 minutes to start).
+create or replace function public.room_open(room uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.rooms r
+    where r.id = room and r.ended_at is null
+      and (r.started_at > now() - interval '15 minutes'
+           or exists (
+             select 1 from public.room_members m
+             where m.room_id = r.id and m.joined_at is not null and m.left_at is null
+               and public.room_member_live(m.user_id, interval '15 minutes')
+           ))
+  );
+$$;
+
+-- Tells everyone in a room or invited to it, but `except_me`, that it changed.
+create or replace function public.room_signal(room uuid, except_me uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  member uuid;
+begin
+  for member in
+    select m.user_id from public.room_members m
+    where m.room_id = room and m.user_id <> except_me and m.left_at is null
+  loop
+    perform public.signal_friend(member);
+  end loop;
+end;
+$$;
+
+-- Takes `me` out of the room they're in, if any; the last one out ends it.
+create or replace function public.room_leave_for(me uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  room uuid;
+begin
+  update public.room_members m set left_at = now()
+  where m.user_id = me and m.joined_at is not null and m.left_at is null
+  returning m.room_id into room;
+  if room is null then
+    return;
+  end if;
+  if not exists (
+    select 1 from public.room_members m where m.room_id = room and m.joined_at is not null and m.left_at is null
+  ) then
+    update public.rooms set ended_at = now() where id = room and ended_at is null;
+  end if;
+  perform public.room_signal(room, me);
+  if exists (select 1 from public.rooms r where r.id = room and r.ended_at is not null) then
+    delete from public.room_members m where m.room_id = room and m.joined_at is null;
+  end if;
+end;
+$$;
+
+-- Starts a room with you in it and invites friends (up to 7), leaving the room
+-- you were in. Returns the new room's id.
+create or replace function public.room_create(invitees uuid[], focus_min integer, break_min integer)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+  room uuid;
+  them uuid[];
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  them := array(select distinct x from unnest(coalesce(invitees, '{}'::uuid[])) x where x is not null and x <> me);
+  if cardinality(them) = 0 then
+    raise exception 'Invite at least one friend';
+  end if;
+  if cardinality(them) > 7 then
+    raise exception 'A room has room for 8 people';
+  end if;
+  if exists (select 1 from unnest(them) x where not public.is_my_friend(x)) then
+    raise exception 'You can only invite friends';
+  end if;
+  if focus_min is null or break_min is null or focus_min not between 5 and 120 or break_min not between 0 and 60 then
+    raise exception 'Focus blocks are 5 to 120 minutes and breaks 0 to 60';
+  end if;
+  perform public.room_leave_for(me);
+  insert into public.rooms (host, focus_min, break_min) values (me, focus_min, break_min) returning id into room;
+  insert into public.room_members (room_id, user_id, invited_by, joined_at) values (room, me, me, now());
+  insert into public.room_members (room_id, user_id, invited_by) select room, x, me from unnest(them) x;
+  perform public.room_signal(room, me);
+  return room;
+end;
+$$;
+
+-- The host invites another friend into their open room.
+create or replace function public.room_invite(room uuid, friend uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  if not exists (select 1 from public.rooms r where r.id = room and r.host = me) or not public.room_open(room) then
+    raise exception 'Only the person who started the room can invite to it';
+  end if;
+  if not public.is_my_friend(friend) then
+    raise exception 'You can only invite friends';
+  end if;
+  if (select count(*) from public.room_members m where m.room_id = room and m.left_at is null and m.user_id <> friend) >= 8 then
+    raise exception 'A room has room for 8 people';
+  end if;
+  insert into public.room_members (room_id, user_id, invited_by) values (room, friend, me)
+  on conflict (room_id, user_id) do update
+    set invited_by = excluded.invited_by, invited_at = now(), joined_at = null, left_at = null
+    where public.room_members.left_at is not null;
+  perform public.signal_friend(friend);
+end;
+$$;
+
+-- Joins a room you were invited to, leaving the one you were in.
+create or replace function public.room_join(room uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  if not exists (select 1 from public.room_members m where m.room_id = room and m.user_id = me and m.left_at is null) then
+    raise exception 'That invite was withdrawn';
+  end if;
+  if not public.room_open(room) then
+    raise exception 'That room has ended';
+  end if;
+  if exists (select 1 from public.room_members m where m.room_id = room and m.user_id = me and m.joined_at is not null) then
+    return;
+  end if;
+  perform public.room_leave_for(me);
+  update public.room_members set joined_at = now() where room_id = room and user_id = me;
+  perform public.room_signal(room, me);
+end;
+$$;
+
+create or replace function public.room_decline(room uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  delete from public.room_members m where m.room_id = room and m.user_id = auth.uid() and m.joined_at is null;
+  if found then
+    perform public.room_signal(room, auth.uid());
+  end if;
+end;
+$$;
+
+create or replace function public.room_leave()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  perform public.room_leave_for(auth.uid());
+end;
+$$;
+
+-- The room you're in (or null) with its members, the open rooms you're
+-- invited to, and the server's clock, so the app can follow the schedule.
+-- Times are Unix ms.
+create or replace function public.room_state()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with mine as (
+    select r.* from public.rooms r
+    join public.room_members m on m.room_id = r.id
+    where m.user_id = (select auth.uid()) and m.joined_at is not null and m.left_at is null
+      and public.room_open(r.id)
+    limit 1
+  )
+  select jsonb_build_object(
+    'now_ms', (extract(epoch from clock_timestamp()) * 1000)::bigint,
+    'room', (
+      select jsonb_build_object(
+        'id', r.id,
+        'host', r.host,
+        'focus_min', r.focus_min,
+        'break_min', r.break_min,
+        'started_at_ms', (extract(epoch from r.started_at) * 1000)::bigint,
+        'members', coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'user_id', m.user_id,
+            'name', p.display_name,
+            'joined', m.joined_at is not null,
+            'live', m.joined_at is not null and public.room_member_live(m.user_id, interval '5 minutes'),
+            'host', m.user_id = r.host
+          ) order by m.joined_at is null, m.joined_at, p.display_name)
+          from public.room_members m
+          join public.profiles p on p.id = m.user_id
+          where m.room_id = r.id and m.left_at is null
+        ), '[]'::jsonb)
+      )
+      from mine r
+    ),
+    'invites', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'room_id', r.id,
+        'host_name', hp.display_name,
+        'focus_min', r.focus_min,
+        'break_min', r.break_min,
+        'members', (select count(*) from public.room_members x where x.room_id = r.id and x.joined_at is not null and x.left_at is null),
+        'invited_at_ms', (extract(epoch from m.invited_at) * 1000)::bigint
+      ) order by m.invited_at desc)
+      from public.room_members m
+      join public.rooms r on r.id = m.room_id
+      join public.profiles hp on hp.id = r.host
+      where m.user_id = (select auth.uid()) and m.joined_at is null and m.left_at is null
+        and public.room_open(r.id)
+        and r.id is distinct from (select id from mine)
+    ), '[]'::jsonb)
+  );
+$$;
+
+do $$
+declare
+  f text;
+begin
+  foreach f in array array['room_member_live(uuid, interval)', 'room_open(uuid)', 'room_signal(uuid, uuid)', 'room_leave_for(uuid)'] loop
+    execute format('revoke all on function public.%s from public, anon, authenticated', f);
+  end loop;
+  foreach f in array array['room_create(uuid[], integer, integer)', 'room_invite(uuid, uuid)', 'room_join(uuid)',
+                           'room_decline(uuid)', 'room_leave()', 'room_state()'] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end;
+$$;

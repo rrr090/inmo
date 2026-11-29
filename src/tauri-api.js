@@ -50,6 +50,7 @@
     // Timer (runs in the backend; see timer.rs)
     timerGet: () => invoke('timer_get'),
     timerStart: (courseId, mode) => invoke('timer_start', { courseId, mode }),
+    timerStartRoom: (courseId, startMs, focusSecs, breakSecs) => invoke('timer_start_room', { courseId, startMs, focusSecs, breakSecs }),
     timerStop: () => invoke('timer_stop'),
     timerPause: () => invoke('timer_pause'),
     timerResume: () => invoke('timer_resume'),

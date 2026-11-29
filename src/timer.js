@@ -68,7 +68,8 @@ function applySnapshot(snap) {
   const pauseBtn = document.getElementById('pause-btn');
   const pauseIcon = document.getElementById('pause-icon');
   if (pauseBtn && pauseIcon) {
-    pauseBtn.classList.toggle('is-hidden', !running);
+    // A study room's schedule can't be paused (rooms.js).
+    pauseBtn.classList.toggle('is-hidden', !running || !!snap.inRoom);
     pauseBtn.classList.toggle('paused', paused);
     pauseIcon.innerHTML = paused ? PLAY_ICON : PAUSE_ICON;
     pauseBtn.title = paused ? 'Resume' : 'Pause';
@@ -200,6 +201,15 @@ async function askAboutIdleTime(awaySecs, label) {
 export async function toggleTimer() {
   try {
     if (state.timer.isStudying) {
+      if (state.timer.inRoom) {
+        const ok = await confirmDialog({
+          title: 'Leave the study room?',
+          message: 'Stopping the timer takes you out of the room. The current focus block is saved.',
+          confirmLabel: 'Stop and leave',
+          danger: false,
+        });
+        if (!ok) return;
+      }
       await window.api.timerStop();
       return;
     }

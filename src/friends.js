@@ -13,6 +13,7 @@ import { state, courseById } from './state.js';
 import { courseColor } from './colors.js';
 import { currentStreak } from './subjects.js';
 import { accountClient, currentUser, onAccountChange, accountsConfigured } from './account.js';
+import { initRooms, refreshRooms, resetRooms, roomHtml, ROOM_ACTIONS } from './rooms.js';
 
 const HEARTBEAT_MS = 60_000;  // during a session; the server calls a status 5 minutes old stale
 const REFRESH_MS = 60_000;    // the list, while the page is open, besides the live updates
@@ -187,7 +188,7 @@ function refresh() {
     try {
       const sb = await accountClient();
       if (!profile) await loadProfile(sb);
-      const { data, error } = await sb.rpc('friends_overview');
+      const [{ data, error }] = await Promise.all([sb.rpc('friends_overview'), refreshRooms(sb)]);
       if (error) throw error;
       if (forUser !== me) return;
       people = data || [];
@@ -265,6 +266,7 @@ async function accountChanged(user) {
   loadError = null;
   dirty = false;
   seenIncoming = null;
+  resetRooms();
   lastSent = '';
   lastSentAt = 0;
   render();
@@ -424,6 +426,7 @@ function signedInHtml() {
 
   return `
     ${error}
+    ${roomHtml(friends.length > 0)}
     <div class="section-box">
       <h3 class="label-with-icon">${icon('user-plus', 16)}Add a friend</h3>
       <div class="friends-add">
@@ -546,6 +549,7 @@ async function copyCode() {
 }
 
 const ACTIONS = {
+  ...ROOM_ACTIONS,
   settings: () => window.switchPage('settings-page'),
   retry: () => refresh(),
   copy: copyCode,
@@ -657,6 +661,11 @@ function wire() {
 
 export function initFriends() {
   wire();
+  initRooms({
+    render,
+    friends: () => people.filter(p => p.relation === 'friend'),
+    me: () => me,
+  });
   onAccountChange(accountChanged);
   const user = currentUser();
   if (user) accountChanged(user);

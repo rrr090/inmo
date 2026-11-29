@@ -614,6 +614,23 @@ pub fn timer_start(app: AppHandle, course_id: String, mode: String) -> CmdResult
     })
 }
 
+// Joins a study room's schedule (src/rooms.js). `start_ms` is the room's start
+// on this computer's clock.
+#[tauri::command(async)]
+pub fn timer_start_room(
+    app: AppHandle,
+    course_id: String,
+    start_ms: i64,
+    focus_secs: i64,
+    break_secs: i64,
+) -> CmdResult<Value> {
+    timer::with_timer(&app, |state, conn, now| {
+        let plan = timer::RoomPlan { start_ms, focus_secs, break_secs };
+        timer::start_room(state, conn, &course_id, plan, now)?;
+        Ok((json!({ "success": true }), vec![]))
+    })
+}
+
 #[tauri::command(async)]
 pub fn timer_pause(app: AppHandle) -> CmdResult<Value> {
     timer::with_timer(&app, |state, conn, now| {

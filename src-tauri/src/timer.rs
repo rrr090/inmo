@@ -78,6 +78,37 @@ pub struct Away {
     pub back_ms: Option<i64>,
 }
 
+// A study room's shared schedule (src/rooms.js): focus blocks and breaks one
+// after another from `start_ms`, the same for everyone in the room. `start_ms`
+// is on this computer's clock (the page converts the server's time).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoomPlan {
+    pub start_ms: i64,
+    pub focus_secs: i64,
+    pub break_secs: i64,
+}
+
+// A focus block that would be shorter than this when joining is skipped: the
+// timer waits for the next one as a break instead.
+pub const ROOM_MIN_FOCUS_SECS: i64 = 60;
+
+impl RoomPlan {
+    // The room's phase at `now` and the seconds left in it. A phase with under
+    // two seconds left counts as over, so a timer reaching the end of a block a
+    // moment early doesn't start a block of a second or two.
+    pub fn at(&self, now: i64) -> (Phase, i64) {
+        let focus_ms = self.focus_secs.max(1) * 1000;
+        let cycle_ms = focus_ms + self.break_secs.max(0) * 1000;
+        let into = (now - self.start_ms).max(0) % cycle_ms;
+        let (phase, left_ms) =
+            if into < focus_ms { (Phase::Focus, focus_ms - into) } else { (Phase::Break, cycle_ms - into) };
+        if left_ms < 2000 {
+            return self.at(now + left_ms);
+        }
+        (phase, (left_ms + 999) / 1000)
+    }
+}
+
 #[derive(Debug)]
 pub struct TimerState {
     pub phase: Phase,
@@ -102,6 +133,9 @@ pub struct TimerState {
     // When the running focus session or break was paused; None while it runs.
     // Resuming moves `start_ms` forward by the paused stretch, so it isn't counted.
     pub paused_at: Option<i64>,
+    // Set while in a study room: the Pomodoro follows the room's schedule
+    // instead of the Pomodoro settings, can't be paused, and keeps going.
+    pub room: Option<RoomPlan>,
 }
 
 impl Default for TimerState {
@@ -121,6 +155,7 @@ impl Default for TimerState {
             note: None,
             task_id: None,
             paused_at: None,
+            room: None,
         }
     }
 }
@@ -185,6 +220,7 @@ impl TimerState {
             "awaySecs": self.away.and_then(|a| a.back_ms.map(|b| (b - a.from_ms) / 1000)),
             "note": self.note,
             "taskId": self.task_id,
+            "inRoom": self.room.is_some(),
         })
     }
 }
@@ -272,6 +308,49 @@ pub fn start(state: &mut TimerState, conn: &Connection, course_id: &str, mode: M
     Ok(())
 }
 
+// Joins a study room's schedule on `course_id`: runs the rest of the room's
+// current focus block, or of its break (also when the focus block is nearly
+// over), then follows the room from there.
+pub fn start_room(
+    state: &mut TimerState,
+    conn: &Connection,
+    course_id: &str,
+    plan: RoomPlan,
+    now: i64,
+) -> Result<(), String> {
+    if state.phase == Phase::Focus && state.room.is_none() {
+        return Err("Stop the running session first".into());
+    }
+    if plan.focus_secs < 60 || plan.break_secs < 0 {
+        return Err("That room's schedule isn't valid".into());
+    }
+    // Checks the subject and records the session for crash recovery.
+    start(state, conn, course_id, Mode::Pomodoro, now)?;
+    state.room = Some(plan);
+    state.pomodoros_done = 0;
+    room_block(state, conn, now);
+    Ok(())
+}
+
+// Sets the running block to end where the room's current phase ends.
+fn room_block(state: &mut TimerState, conn: &Connection, now: i64) {
+    let Some(plan) = state.room else { return };
+    let (phase, left) = plan.at(now);
+    state.start_ms = now;
+    state.long_break = false;
+    if phase == Phase::Focus && left >= ROOM_MIN_FOCUS_SECS {
+        state.target_secs = left;
+        return;
+    }
+    // A break, or a focus block too short to be worth starting: wait it out.
+    let wait = if phase == Phase::Focus { left + plan.break_secs.max(0) } else { left };
+    if state.phase == Phase::Focus {
+        clear_active(conn);
+    }
+    state.phase = Phase::Break;
+    state.target_secs = wait;
+}
+
 // Pauses the running focus session or break. While paused the clock stands
 // still, nothing is logged, and idle detection is off. For crash recovery the
 // heartbeat is set to the moment of pausing, so a crash while paused credits
@@ -279,6 +358,9 @@ pub fn start(state: &mut TimerState, conn: &Connection, course_id: &str, mode: M
 pub fn pause(state: &mut TimerState, conn: &Connection, now: i64) -> Result<(), String> {
     if state.phase == Phase::Idle {
         return Err("The timer isn't running".into());
+    }
+    if state.room.is_some() {
+        return Err("A study room's timer can't be paused. Leave the room to stop.".into());
     }
     if state.paused_at.is_some() {
         return Ok(());
@@ -357,6 +439,7 @@ pub fn stop(state: &mut TimerState, conn: &mut Connection, now: i64) -> Result<V
     };
     state.target_secs = 0;
     state.paused_at = None;
+    state.room = None;
     Ok(event)
 }
 
@@ -371,6 +454,7 @@ pub fn cancel(state: &mut TimerState, conn: &Connection) {
     state.note = None;
     state.task_id = None;
     state.paused_at = None;
+    state.room = None;
 }
 
 // Sets what the session is spent on, and records it for crash recovery.
@@ -433,9 +517,16 @@ pub fn tick(state: &mut TimerState, conn: &mut Connection, now: i64, idle_ms: Op
                     save_session(conn, &course_id, duration, state.note.as_deref(), state.task_id.as_deref()).is_ok();
                 state.pomodoros_done += 1;
                 let every = setting_i64(conn, LONG_BREAK_EVERY.0, LONG_BREAK_EVERY.1, 1, 12);
-                let long = state.pomodoros_done % every == 0;
+                // A room has no long breaks; its break lasts until its next block.
+                let long = state.room.is_none() && state.pomodoros_done % every == 0;
                 let (key, default) = if long { LONG_BREAK_MIN } else { SHORT_BREAK_MIN };
-                let break_secs = setting_i64(conn, key, default, 0, 120) * 60;
+                let break_secs = match state.room {
+                    Some(plan) => match plan.at(now) {
+                        (Phase::Break, left) => left,
+                        _ => 0,
+                    },
+                    None => setting_i64(conn, key, default, 0, 120) * 60,
+                };
 
                 let mut ev = session_event("pomodoro-complete", state, conn, saved, duration);
                 ev["breakSecs"] = json!(break_secs);
@@ -500,12 +591,20 @@ pub fn tick(state: &mut TimerState, conn: &mut Connection, now: i64, idle_ms: Op
 
 // With auto-continue on, starts the next Pomodoro on the same subject. Returns
 // false (and leaves the timer idle) if it's off or the subject is gone or archived.
+// In a study room, the next block always starts, on the room's schedule.
 fn continue_cycle(state: &mut TimerState, conn: &Connection, now: i64) -> bool {
-    if state.mode != Mode::Pomodoro || !db::setting_bool(conn, AUTO_CONTINUE.0, AUTO_CONTINUE.1) {
+    let room = state.room;
+    if state.mode != Mode::Pomodoro || (room.is_none() && !db::setting_bool(conn, AUTO_CONTINUE.0, AUTO_CONTINUE.1)) {
         return false;
     }
     let Some(course_id) = state.course_id.clone() else { return false };
-    start(state, conn, &course_id, Mode::Pomodoro, now).is_ok()
+    if start(state, conn, &course_id, Mode::Pomodoro, now).is_err() {
+        state.room = None;
+        return false;
+    }
+    state.room = room;
+    room_block(state, conn, now);
+    true
 }
 
 // The answer to "you were away for N minutes, keep that time?". Removing it moves
@@ -1259,5 +1358,89 @@ mod tests {
         assert_eq!(format_clock(3725, true), "01:02:05");
         assert_eq!(format_clock(1500, false), "25:00");
         assert_eq!(format_clock(5400, false), "90:00");
+    }
+
+    const ROOM: RoomPlan = RoomPlan { start_ms: T0, focus_secs: 1500, break_secs: 300 };
+
+    #[test]
+    fn a_rooms_schedule_repeats_focus_and_break() {
+        assert_eq!(ROOM.at(T0), (Phase::Focus, 1500));
+        assert_eq!(ROOM.at(T0 + 600_000), (Phase::Focus, 900));
+        assert_eq!(ROOM.at(T0 + 1_500_000), (Phase::Break, 300));
+        // Under two seconds left: already the next phase.
+        assert_eq!(ROOM.at(T0 + 1_499_000), (Phase::Break, 300));
+        assert_eq!(ROOM.at(T0 + 1_800_000 * 3 + 60_000), (Phase::Focus, 1440));
+        // Before the start (clocks a little apart): the first block.
+        assert_eq!(ROOM.at(T0 - 5_000), (Phase::Focus, 1500));
+        let no_breaks = RoomPlan { break_secs: 0, ..ROOM };
+        assert_eq!(no_breaks.at(T0 + 1_500_000 + 60_000), (Phase::Focus, 1440));
+    }
+
+    #[test]
+    fn joining_a_room_follows_its_schedule() {
+        let mut conn = conn_with_course();
+        let mut s = TimerState::default();
+        // Ten minutes into the room's first block: the remaining 15 minutes.
+        start_room(&mut s, &conn, "c1", ROOM, T0 + 600_000).unwrap();
+        assert_eq!((s.phase, s.target_secs), (Phase::Focus, 900));
+        assert_eq!(s.snapshot(&conn, T0 + 600_000)["inRoom"], true);
+        assert!(pause(&mut s, &conn, T0 + 700_000).is_err(), "a room's timer can't be paused");
+
+        let ev = tick(&mut s, &mut conn, T0 + 1_500_000, None);
+        assert_eq!(ev[0]["kind"], "pomodoro-complete");
+        assert_eq!(ev[0]["duration"], 900);
+        assert_eq!((s.phase, s.target_secs, s.long_break), (Phase::Break, 300, false));
+
+        // The next block starts by itself, auto-continue or not, on time.
+        let ev = tick(&mut s, &mut conn, T0 + 1_800_000, None);
+        assert_eq!(ev[0]["autoStarted"], true);
+        assert_eq!((s.phase, s.target_secs), (Phase::Focus, 1500));
+        assert_eq!(active_rows(&conn), 1);
+
+        // Many blocks later, still no long break and still on schedule.
+        for cycle in 1..=4 {
+            let end = T0 + cycle * 1_800_000 + 1_500_000;
+            tick(&mut s, &mut conn, end, None);
+            assert_eq!((s.phase, s.target_secs), (Phase::Break, 300), "cycle {cycle}");
+            tick(&mut s, &mut conn, end + 300_000, None);
+            assert_eq!((s.phase, s.target_secs), (Phase::Focus, 1500));
+        }
+        assert_eq!(total(&conn), 900 + 4 * 1500);
+
+        // Stopping leaves the room: the next Pomodoro follows the settings.
+        stop(&mut s, &mut conn, T0 + 5 * 1_800_000 + 60_000).unwrap();
+        assert!(s.room.is_none());
+        start(&mut s, &conn, "c1", Mode::Pomodoro, T0 + 10_000_000).unwrap();
+        assert_eq!(s.target_secs, focus_secs(&conn));
+    }
+
+    #[test]
+    fn joining_at_the_end_of_a_block_waits_for_the_next() {
+        let mut conn = conn_with_course();
+        let mut s = TimerState::default();
+        // 30 seconds of focus left: not worth starting; wait out it and the break.
+        start_room(&mut s, &conn, "c1", ROOM, T0 + 1_470_000).unwrap();
+        assert_eq!((s.phase, s.target_secs), (Phase::Break, 330));
+        assert_eq!(active_rows(&conn), 0, "nothing to recover from a break");
+        tick(&mut s, &mut conn, T0 + 1_800_000, None);
+        assert_eq!((s.phase, s.target_secs), (Phase::Focus, 1500));
+
+        // Joining during a break runs the rest of it.
+        let mut s = TimerState::default();
+        start_room(&mut s, &conn, "c1", ROOM, T0 + 1_600_000).unwrap();
+        assert_eq!((s.phase, s.target_secs), (Phase::Break, 200));
+        assert_eq!(session_count(&conn), 0);
+    }
+
+    #[test]
+    fn a_room_needs_the_timer_free() {
+        let conn = conn_with_course();
+        let mut s = TimerState::default();
+        start(&mut s, &conn, "c1", Mode::Stopwatch, T0).unwrap();
+        assert!(start_room(&mut s, &conn, "c1", ROOM, T0 + 1000).is_err());
+        let mut s = TimerState::default();
+        assert!(start_room(&mut s, &conn, "c1", RoomPlan { focus_secs: 10, ..ROOM }, T0).is_err());
+        assert!(start_room(&mut s, &conn, "nope", ROOM, T0).is_err());
+        assert!(s.room.is_none());
     }
 }
