@@ -1124,6 +1124,24 @@
     .friends-now { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; color: var(--accent); }
     .friends-loading { margin: 0; }
     .friend-list { display: flex; flex-direction: column; gap: 8px; }
+
+    /* This week: a ranked bar per person, against the leader. */
+    .rank-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+    .rank-row {
+      display: grid; grid-template-columns: 22px minmax(80px, 160px) 1fr 64px; align-items: center; gap: 12px;
+      padding: 7px 10px; border-radius: 8px;
+    }
+    .rank-row:hover { background: var(--bg-surface); }
+    .rank-place { font-size: 12px; font-weight: 700; color: var(--text-sub); text-align: right; font-variant-numeric: tabular-nums; }
+    .rank-name { font-size: 13px; font-weight: 600; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rank-track { height: 8px; }
+    .rank-bar {
+      display: block; height: 100%; border-radius: 0 4px 4px 0;
+      background: color-mix(in srgb, var(--accent) 45%, var(--bg-card));
+    }
+    .rank-value { font-size: 12px; color: var(--text-main); text-align: right; font-variant-numeric: tabular-nums; }
+    .rank-row.me .rank-name, .rank-row.me .rank-place { font-weight: 800; }
+    .rank-row.me .rank-bar { background: var(--accent); }
     .friend-row {
       --c: var(--accent);
       display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px;

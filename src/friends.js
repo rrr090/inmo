@@ -54,15 +54,8 @@ function subjectLabel(course) {
   return name.slice(0, 200) || null;
 }
 
-function statusRow() {
-  const t = state.timer;
-  const studying = Boolean(t.isStudying && t.phase === 'focus');
-  const onBreak = Boolean(t.isStudying && t.phase === 'break');
-  const course = studying || onBreak ? courseById(t.courseId) : null;
-  const share = Boolean(profile?.share_subject && course);
-  const color = share ? courseColor(course) : null;
-
-  const now = new Date();
+// Saved study time today and this week (from Monday), as friends see it.
+function myTotals(now = new Date()) {
   const todayKey = localDateKey(now);
   const monday = new Date(now);
   monday.setDate(monday.getDate() - weekdayIndex(monday));
@@ -73,6 +66,19 @@ function statusRow() {
     if (day.date === todayKey) today = day.total_seconds;
     if (day.date >= mondayKey && day.date <= todayKey) week += day.total_seconds;
   }
+  return { todayKey, today, week };
+}
+
+function statusRow() {
+  const t = state.timer;
+  const studying = Boolean(t.isStudying && t.phase === 'focus');
+  const onBreak = Boolean(t.isStudying && t.phase === 'break');
+  const course = studying || onBreak ? courseById(t.courseId) : null;
+  const share = Boolean(profile?.share_subject && course);
+  const color = share ? courseColor(course) : null;
+
+  const now = new Date();
+  const { todayKey, today, week } = myTotals(now);
 
   return {
     user_id: me,
@@ -348,6 +354,41 @@ function requestHtml(p) {
     </div>`;
 }
 
+// "This week": you and your friends by hours since Monday, the running
+// session included. Each bar is against the week's leader.
+function rankingHtml(friends) {
+  const t = state.timer;
+  const mine = myTotals().week + (t.isStudying && t.phase === 'focus' ? clampSecs(t.elapsedSecs) : 0);
+  const rows = [
+    { name: 'You', secs: mine, me: true },
+    ...friends.map(p => ({ name: nameOf(p), secs: (p.week_secs || 0) + (p.studying ? liveElapsed(p) : 0), me: false })),
+  ].sort((a, b) => b.secs - a.secs || Number(b.me) - Number(a.me) || a.name.localeCompare(b.name));
+  const top = Math.max(1, rows[0].secs);
+  let rank = 0;
+  let prev = null;
+  const items = rows.map((r, i) => {
+    if (r.secs !== prev) rank = i + 1; // equal hours share a place
+    prev = r.secs;
+    const pct = r.secs > 0 ? Math.max(2, (r.secs / top) * 100) : 0;
+    const label = `${r.me ? 'You' : r.name}: ${formatCompact(r.secs)} this week, ${rank === 1 && r.secs > 0 ? 'first' : `place ${rank}`}`;
+    return `
+      <li class="rank-row${r.me ? ' me' : ''}" title="${escapeHtml(label)}">
+        <span class="rank-place">${rank}</span>
+        <span class="rank-name">${escapeHtml(r.name)}</span>
+        <span class="rank-track" aria-hidden="true"><span class="rank-bar" style="width: ${pct.toFixed(1)}%"></span></span>
+        <b class="rank-value">${formatCompact(r.secs)}</b>
+      </li>`;
+  }).join('');
+  return `
+    <div class="section-box">
+      <div class="section-head">
+        <h3 class="label-with-icon">${icon('trophy', 16)}This week</h3>
+        <span class="section-sub">Hours since Monday</span>
+      </div>
+      <ol class="rank-list" aria-label="Study hours this week, most first">${items}</ol>
+    </div>`;
+}
+
 const codeText = (code) => (code && code.length === 8 ? `${code.slice(0, 4)} ${code.slice(4)}` : code || '');
 
 function signedInHtml() {
@@ -423,7 +464,8 @@ function signedInHtml() {
         ${studyingNow ? `<span class="friends-now"><span class="friend-live"></span>${studyingNow} studying now</span>` : ''}
       </div>
       ${list}
-    </div>`;
+    </div>
+    ${friends.length ? rankingHtml(friends) : ''}`;
 }
 
 function render() {
