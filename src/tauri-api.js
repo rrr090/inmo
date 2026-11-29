@@ -74,6 +74,7 @@
     syncMarkPushed: (table, rows) => invoke('sync_mark_pushed', { table, rows }),
     syncApply: (table, rows, cursor) => invoke('sync_apply', { table, rows, cursor }),
     syncCursors: () => invoke('sync_cursors'),
+    syncSetClockOffset: (offsetMs) => invoke('sync_set_clock_offset', { offsetMs }),
 
     // Updates
     getUpdateStatus: () => invoke('get_update_status'),

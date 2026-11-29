@@ -8,6 +8,7 @@
 import { reloadData } from './state.js';
 import { accountClient, currentUser } from './account.js';
 import { escapeHtml, errorText } from './format.js';
+import { measureOffset } from './servertime.js';
 
 // Local table → server table, in the order they're applied.
 const TABLES = [['courses', 'courses'], ['tasks', 'tasks'], ['study_sessions', 'sessions']];
@@ -89,6 +90,7 @@ export async function syncNow() {
     try {
       const sb = await accountClient();
       await window.api.syncLink(user.id);
+      await measureOffset(sb);
       await push(sb, user.id);
       const changed = await pull(sb);
       if (changed > 0) {

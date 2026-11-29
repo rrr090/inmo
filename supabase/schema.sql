@@ -103,8 +103,8 @@ grant execute on function public.delete_my_account() to authenticated;
 -- keyed by the account and the row's id there. The app uploads changed rows
 -- and downloads rows changed since its last sync (by server_ts). A delete is
 -- kept as a row with deleted = true, so other devices learn of it. When two
--- devices change the same row, the change with the later updated_at (the
--- device's clock, in ms) wins; an older one is ignored.
+-- devices change the same row, the change with the later updated_at (in ms,
+-- by the server's clock as the app measures it) wins; an older one is ignored.
 
 create table if not exists public.courses (
   user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -152,14 +152,35 @@ create table if not exists public.sessions (
   primary key (user_id, id)
 );
 
+-- The server's clock in Unix ms. The app compares it with its own, so it can
+-- stamp changes by the server's clock (src/servertime.js).
+create or replace function public.server_time_ms()
+returns bigint
+language sql
+volatile
+set search_path = ''
+as $$
+  select (extract(epoch from clock_timestamp()) * 1000)::bigint;
+$$;
+
+revoke all on function public.server_time_ms() from public, anon;
+grant execute on function public.server_time_ms() to authenticated;
+
 -- Stamps the server time on every write, keeps a row with its owner, and drops
--- an update older than what's stored.
+-- an update older than what's stored. A change time more than five minutes in
+-- the future comes from a clock set ahead (apps before 1.5 use their own
+-- clock); it's taken as now, so it can't beat every later edit.
 create or replace function public.sync_row_write()
 returns trigger
 language plpgsql
 set search_path = ''
 as $$
+declare
+  now_ms bigint := (extract(epoch from clock_timestamp()) * 1000)::bigint;
 begin
+  if new.updated_at > now_ms + 300000 then
+    new.updated_at = now_ms;
+  end if;
   if tg_op = 'UPDATE' then
     if new.updated_at < old.updated_at then
       return null;

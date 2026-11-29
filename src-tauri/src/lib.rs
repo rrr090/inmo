@@ -274,6 +274,7 @@ pub fn run() {
             sync::sync_mark_pushed,
             sync::sync_apply,
             sync::sync_cursors,
+            sync::sync_set_clock_offset,
             tray::get_shortcut,
             tray::set_shortcut_enabled,
             tray::get_autostart,

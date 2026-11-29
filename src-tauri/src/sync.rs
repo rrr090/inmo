@@ -21,7 +21,15 @@ use tauri::State;
 
 use crate::db::{err, query_json, CmdResult, Db};
 
-const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+// Now in Unix ms by the server's clock: this computer's clock, corrected by the
+// offset src/servertime.js measures (`clock_offset_ms`), so a clock that's set
+// wrong doesn't decide which of two devices' edits wins.
+const NOW_MS: &str = "(CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) \
+    + COALESCE((SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'clock_offset_ms'), 0))";
+// How far ahead of now a change time may be before it's treated as a clock
+// error. The server (sync_row_write in supabase/schema.sql) uses the same.
+const FUTURE_SLACK_MS: i64 = 5 * 60 * 1000;
+const MAX_OFFSET_MS: i64 = 24 * 60 * 60 * 1000;
 const NOT_APPLYING: &str = "(SELECT value FROM sync_meta WHERE key = 'applying') IS NOT '1'";
 
 pub struct Table {
@@ -353,6 +361,30 @@ fn cursor(conn: &Connection, table_name: &str) -> rusqlite::Result<Option<String
         .optional()
 }
 
+// ---------- This computer's clock ----------
+
+// Keeps how far the server's clock is ahead of this one (ms, negative if
+// behind), so change times are stamped by the server's clock. Rows a clock set
+// ahead stamped in the future are brought back to now: otherwise they'd beat
+// every later edit from another device. Only `updated_at` changes, which the
+// triggers don't count as an edit.
+pub fn set_clock_offset(conn: &Connection, offset_ms: i64) -> rusqlite::Result<()> {
+    let offset = offset_ms.clamp(-MAX_OFFSET_MS, MAX_OFFSET_MS);
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('clock_offset_ms', ?)", [offset.to_string()])?;
+    for t in &TABLES {
+        tx.execute(
+            &format!("UPDATE {} SET updated_at = {NOW_MS} WHERE updated_at > {NOW_MS} + ?", t.name),
+            [FUTURE_SLACK_MS],
+        )?;
+    }
+    tx.execute(
+        &format!("UPDATE sync_tombstones SET deleted_at = {NOW_MS} WHERE deleted_at > {NOW_MS} + ?"),
+        [FUTURE_SLACK_MS],
+    )?;
+    tx.commit()
+}
+
 // ---------- Restoring a backup ----------
 
 // A restored backup brings its own, older bookkeeping: its rows look already
@@ -438,6 +470,13 @@ pub fn sync_apply(db: State<'_, Db>, table: String, rows: Vec<Value>, cursor: Op
         .map_err(err)?;
     }
     Ok(json!({ "changed": changed }))
+}
+
+#[tauri::command(async)]
+pub fn sync_set_clock_offset(db: State<'_, Db>, offset_ms: i64) -> CmdResult<Value> {
+    let conn = db.0.lock().map_err(err)?;
+    set_clock_offset(&conn, offset_ms).map_err(err)?;
+    Ok(json!({ "success": true }))
 }
 
 #[tauri::command(async)]
@@ -593,6 +632,52 @@ mod tests {
         assert!(rows(&pending(&conn, 100).unwrap(), "courses").is_empty());
         assert!(link_account(&conn, "user-2").unwrap());
         assert_eq!(rows(&pending(&conn, 100).unwrap(), "courses").len(), 1);
+    }
+
+    fn wall_ms() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+    }
+
+    #[test]
+    fn change_times_follow_the_servers_clock() {
+        let conn = db();
+        // The server is an hour ahead of this computer.
+        set_clock_offset(&conn, 3_600_000).unwrap();
+        conn.execute("INSERT INTO tasks (id, course_id, text) VALUES ('t1', 'c1', 'Read')", []).unwrap();
+        let at: i64 = one(&conn, "SELECT updated_at FROM tasks");
+        assert!((at - (wall_ms() + 3_600_000)).abs() < 5_000, "stamped by the server's clock");
+
+        conn.execute("DELETE FROM tasks", []).unwrap();
+        let deleted: i64 = one(&conn, "SELECT deleted_at FROM sync_tombstones");
+        assert!((deleted - (wall_ms() + 3_600_000)).abs() < 5_000);
+    }
+
+    #[test]
+    fn rows_stamped_in_the_future_are_brought_back() {
+        let conn = db();
+        conn.execute("INSERT INTO tasks (id, course_id, text) VALUES ('t1', 'c1', 'Read')", []).unwrap();
+        push_all(&conn);
+        // Stamped while this computer's clock was a day ahead.
+        let future = wall_ms() + 86_400_000;
+        conn.execute("UPDATE tasks SET updated_at = ?", [future]).unwrap();
+        set_clock_offset(&conn, 0).unwrap();
+        let at: i64 = one(&conn, "SELECT updated_at FROM tasks");
+        assert!((at - wall_ms()).abs() < 5_000);
+        assert_eq!(one::<i64>(&conn, "SELECT sync_dirty FROM tasks"), 0, "not an edit");
+        // A newer edit from another device now wins.
+        let remote = json!({ "id": "t1", "course_id": "c1", "text": "Remote", "completed": 0, "due_date": null,
+            "position": 1, "completed_at": null, "updated_at": wall_ms() + 10_000, "deleted": false });
+        assert_eq!(apply_remote(&conn, "tasks", &[remote]).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_clock_offset_is_limited() {
+        let conn = db();
+        set_clock_offset(&conn, i64::MAX / 2).unwrap();
+        assert_eq!(
+            one::<String>(&conn, "SELECT value FROM sync_meta WHERE key = 'clock_offset_ms'"),
+            MAX_OFFSET_MS.to_string()
+        );
     }
 
     #[test]
