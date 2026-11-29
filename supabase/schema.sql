@@ -422,9 +422,20 @@ begin
 end;
 $$;
 
+-- Wrong codes someone tried, so codes can't be guessed: 10 an hour at most.
+-- Only friend_add() reads or writes it.
+create table if not exists public.friend_add_misses (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  at timestamptz not null default now()
+);
+create index if not exists friend_add_misses_user on public.friend_add_misses (user_id, at);
+alter table public.friend_add_misses enable row level security;
+revoke all on table public.friend_add_misses from anon, authenticated;
+
 -- Adds the person with that code: sends them a request, or accepts theirs if
 -- they already sent one. Returns {result: requested | accepted | friends |
--- pending, name}.
+-- pending | not_found, name}. A wrong code is returned rather than raised, so
+-- the miss is kept (an error would undo it).
 create or replace function public.friend_add(code text)
 returns jsonb
 language plpgsql
@@ -440,11 +451,16 @@ begin
   if me is null then
     raise exception 'Not signed in';
   end if;
+  delete from public.friend_add_misses m where m.at < now() - interval '1 day';
+  if (select count(*) from public.friend_add_misses m where m.user_id = me and m.at > now() - interval '1 hour') >= 10 then
+    raise exception 'Too many wrong codes. Try again in an hour';
+  end if;
   select p.id, p.display_name into them, their_name
   from public.profiles p
   where p.friend_code = upper(regexp_replace(coalesce(code, ''), '[^A-Za-z0-9]', '', 'g'));
   if them is null then
-    raise exception 'No one has that friend code';
+    insert into public.friend_add_misses (user_id) values (me);
+    return jsonb_build_object('result', 'not_found');
   end if;
   if them = me then
     raise exception 'That''s your own friend code';

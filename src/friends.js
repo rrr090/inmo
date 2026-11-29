@@ -565,6 +565,10 @@ async function addFriend() {
   await run(async (sb) => {
     const { data, error } = await sb.rpc('friend_add', { code });
     if (error) throw error;
+    if (data?.result === 'not_found') {
+      showToast('No one has that friend code', { message: "Check it with your friend. After 10 wrong codes in an hour, you'll need to wait.", type: 'error' });
+      return;
+    }
     const name = (data?.name || '').trim() || 'them';
     const messages = {
       requested: ['Request sent', `${name === 'them' ? 'They' : name} can accept it in inmo.`, 'success'],
