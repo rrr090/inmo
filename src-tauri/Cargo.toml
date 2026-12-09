@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 csv = "1"
 rusqlite = { version = "0.43", features = ["backup", "bundled"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
