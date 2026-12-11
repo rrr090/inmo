@@ -14,12 +14,12 @@ Copy the **Project URL** (the project's home page) and the **Publishable key** (
 
 Then `npm start`, open Settings, and create an account. Supabase emails a link; click it, then sign in in the app.
 
-## 3. Later: your own email sender, and 6-digit codes
+## 3. Before other people sign up: your own email sender, and 6-digit codes
 
-Supabase's built-in email is for trying things out: it sends a few emails an hour, carries only a link, and its templates can't be changed. Before other people sign up:
+Supabase's built-in email is for trying things out: it only delivers to members of your Supabase organization, sends a couple of emails an hour, and carries only a link. Nobody else can confirm a new account or reset a password until you do this:
 
 1. Create an account with an email service (Resend, Postmark, Brevo and Amazon SES all work; most have a free tier) and enter its SMTP details in **Authentication → Emails → SMTP Settings**.
 2. In **Authentication → Emails → Templates**, add the code to two templates:
    - **Confirm sign up**: `<h2>Confirm your inmo account</h2><p>Your code is <b>{{ .Token }}</b>. It expires in an hour.</p>`
    - **Reset password**: `<h2>Reset your inmo password</h2><p>Your code is <b>{{ .Token }}</b>. If you didn't ask for this, ignore this email.</p>`
-3. Set `EMAIL_CODES = true` in `src/supabase-config.js`. The app then asks for the code instead of the link, and shows "Forgot password?".
+3. Set `EMAIL_CODES = true` in `src/supabase-config.js`. The app then asks for the code instead of the link, both at sign-up and after "Forgot password?".

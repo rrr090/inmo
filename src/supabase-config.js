@@ -10,9 +10,9 @@ export const SUPABASE_URL = 'https://isuhvbeziwoyelwcosof.supabase.co';
 export const SUPABASE_ANON_KEY = 'sb_publishable_swhCIjlxbPiMcckUB1cJ8g_b7LrOinc';
 
 // true once the project sends its own emails with a 6-digit {{ .Token }} in the
-// "Confirm signup" and "Reset password" templates (supabase/README.md, steps 2-3).
+// "Confirm signup" and "Reset password" templates (supabase/README.md, step 3).
 // Until then Supabase's default emails carry only a link: sign-up is confirmed by
-// clicking it, and "Forgot password?" is hidden.
+// clicking it, and a password reset by pasting it into the app.
 export const EMAIL_CODES = false;
 
 // The page a confirmation link opens after confirming. It must also be listed in

@@ -97,7 +97,10 @@ export async function syncNow() {
     setStatus({ state: 'syncing', error: null });
     try {
       const sb = await accountClient();
-      await window.api.syncLink(user.id);
+      // account.js linked this computer at sign-in, asking first if its data was
+      // another account's. This only makes sure.
+      const { otherAccount } = await window.api.syncLink(user.id);
+      if (otherAccount) throw new Error('This computer\'s data belongs to another account');
       await measureOffset(sb);
       await push(sb, user.id);
       const changed = await pull(sb);

@@ -1,13 +1,15 @@
 // Optional inmo accounts, backed by Supabase (see supabase/schema.sql). Lives in
 // Settings → Account. With EMAIL_CODES on, sign-up and password resets are
 // confirmed with a 6-digit code from an email, so there is no browser round trip;
-// without it, sign-up is confirmed by the email's link and there is no reset yet.
+// without it, sign-up is confirmed by clicking the email's link, and a password
+// reset by pasting it here (reset-link.js).
 // While signed in, sync.js keeps the study data in step with the account, and
 // friends.js shares a status with friends.
 import { showToast, confirmDialog } from './notify.js';
 import { escapeHtml, errorText } from './format.js';
 import { syncNow, renderSyncStatus } from './sync.js';
 import { clearStatus } from './friends.js';
+import { parseReset } from './reset-link.js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, EMAIL_CODES, EMAIL_LINK_LANDING } from './supabase-config.js';
 
 // Where an email's confirmation link lands. Without it, Supabase sends the
@@ -18,7 +20,7 @@ const configured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 let client = null;
 let user = null;
 let profile = null;
-// signin | signup | verify | reset | reset-verify | account | edit-name
+// signin | signup | verify | reset | reset-verify | new-password | account | edit-name
 let view = 'signin';
 let pendingEmail = '';
 let busy = false;
@@ -64,25 +66,76 @@ async function getClient() {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'inmo-auth' },
   });
   client.auth.onAuthStateChange((_event, session) => {
-    const next = session?.user ?? null;
-    if (next?.id === user?.id) return;
-    user = next;
-    profile = null;
-    if (user) {
-      view = 'account';
-      // Not from inside this callback: Supabase holds a lock while it runs.
-      setTimeout(() => {
-        loadProfile();
-        syncNow();
-        notifyAccount();
-      }, 0);
-    } else {
-      if (view === 'account' || view === 'edit-name') view = 'signin';
-      setTimeout(notifyAccount, 0);
+    if (session?.user) {
+      signedIn(session.user);
+      return;
     }
+    pendingId = null;
+    if (!user) return;
+    user = null;
+    profile = null;
+    if (['account', 'edit-name', 'new-password'].includes(view)) view = 'signin';
+    setTimeout(notifyAccount, 0);
     renderAccount();
   });
   return client;
+}
+
+// Supabase has a session for `next`. `user` is only set once the data on this
+// computer may go with that account, so until then nothing syncs and friends
+// see nothing. Several events report the same sign-in; it's handled once.
+let pendingId = null;
+let pending = Promise.resolve();
+function signedIn(next) {
+  if (next.id === user?.id) return Promise.resolve();
+  if (next.id === pendingId) return pending;
+  pendingId = next.id;
+  pending = (async () => {
+    // Not from inside Supabase's callback: it holds a lock while that runs.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    let allowed = false;
+    try {
+      allowed = await linkComputer(next);
+    } catch (err) {
+      if (pendingId === next.id) pendingId = null;
+      console.error('Could not link this computer to the account:', err);
+      showToast('Could not sign in', { message: errorText(err), type: 'error' });
+      return;
+    }
+    if (pendingId !== next.id) return; // signed out while the question was open
+    pendingId = null;
+    if (!allowed) {
+      view = 'signin';
+      await client.auth.signOut({ scope: 'local' });
+      renderAccount();
+      showToast('Signed out', { message: 'Nothing on this computer was changed or uploaded.', type: 'info' });
+      return;
+    }
+    user = next;
+    profile = null;
+    view = 'account';
+    renderAccount();
+    loadProfile();
+    syncNow();
+    notifyAccount();
+  })().catch(err => console.error('Account error:', err));
+  return pending;
+}
+
+// Ties this computer's data to the account. If it was synced with a different
+// one, that person's subjects, sessions and notes would be uploaded to this
+// account, so it asks first. Resolves to false if the answer is no.
+async function linkComputer(next) {
+  const { otherAccount } = await window.api.syncLink(next.id);
+  if (!otherAccount) return true;
+  const ok = await confirmDialog({
+    title: 'This computer has another account\'s data',
+    message: `The subjects, tasks, sessions and notes here were synced with a different account. If you continue, all of them are copied into ${next.email || 'this account'}, and its data is added here. This can't be undone. To keep them apart, use inmo from a separate Windows account.`,
+    confirmLabel: 'Combine them',
+    cancelLabel: 'Sign out',
+  });
+  if (ok) await window.api.syncLink(next.id, true);
+  return ok;
 }
 
 // Signs back in from the saved session at startup, if there is one, without
@@ -95,12 +148,7 @@ export async function initAccount() {
   try {
     const sb = await getClient();
     const { data } = await sb.auth.getSession();
-    user = data.session?.user ?? null;
-    if (user) {
-      view = 'account';
-      notifyAccount();
-      await loadProfile();
-    }
+    if (data.session?.user) await signedIn(data.session.user);
   } catch (err) {
     console.error('Could not restore the account session:', err);
   }
@@ -170,22 +218,37 @@ function views() {
     case 'reset':
       return `
         <form class="account-form" data-submit="reset">
-          <p class="section-sub">We'll email you a code to set a new password.</p>
+          <p class="section-sub">We'll email you a ${EMAIL_CODES ? 'code' : 'link'} to set a new password.</p>
           ${field('acc-email', 'Email', 'email', `required autocomplete="email" value="${email}"`)}
           <div class="account-actions">
-            <button type="submit" class="btn-primary">Send code</button>
+            <button type="submit" class="btn-primary">${EMAIL_CODES ? 'Send code' : 'Send email'}</button>
             <button type="button" class="btn-secondary" data-go="signin">Back</button>
           </div>
         </form>`;
     case 'reset-verify':
       return `
         <form class="account-form" data-submit="reset-verify">
-          <p class="section-sub">Enter the code we sent to <b>${email}</b> and choose a new password.</p>
-          ${field('acc-code', 'Code', 'text', 'required inputmode="numeric" autocomplete="one-time-code" maxlength="10" class="account-code"')}
+          ${EMAIL_CODES
+            ? `<p class="section-sub">Enter the code we sent to <b>${email}</b> and choose a new password.</p>
+               ${field('acc-code', 'Code', 'text', 'required inputmode="numeric" autocomplete="one-time-code" class="account-code"')}`
+            : `<p class="section-sub">If <b>${email}</b> has an account, we sent it an email. Don't click the link in it: right-click it, choose Copy link, and paste it here. If you already clicked it, paste the address of the page it opened.</p>
+               ${field('acc-code', 'Link from the email', 'text', 'required autocomplete="off" spellcheck="false" placeholder="https://…"')}`}
           ${field('acc-password', 'New password', 'password', 'required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"')}
           <div class="account-actions">
             <button type="submit" class="btn-primary">Set password</button>
             <button type="button" class="btn-secondary" data-go="signin">Back</button>
+          </div>
+        </form>`;
+    // The link or code worked but the new password was refused. It only works
+    // once, so this asks for the password alone.
+    case 'new-password':
+      return `
+        <form class="account-form" data-submit="new-password">
+          <p class="section-sub">Choose a new password.</p>
+          ${field('acc-password', 'New password', 'password', 'required minlength="8" autocomplete="new-password" placeholder="At least 8 characters"')}
+          <div class="account-actions">
+            <button type="submit" class="btn-primary">Set password</button>
+            <button type="button" class="btn-secondary" data-go="account">Cancel</button>
           </div>
         </form>`;
     case 'edit-name':
@@ -224,7 +287,7 @@ function views() {
           <div class="account-actions">
             <button type="submit" class="btn-primary">Sign in</button>
             <button type="button" class="btn-secondary" data-go="signup">Create an account</button>
-            ${EMAIL_CODES ? '<button type="button" class="btn-secondary" data-go="reset">Forgot password?</button>' : ''}
+            <button type="button" class="btn-secondary" data-go="reset">Forgot password?</button>
           </div>
         </form>`;
   }
@@ -237,7 +300,7 @@ export function renderAccount() {
     body.innerHTML = '<p class="section-sub">Accounts aren\'t set up in this build of inmo.</p>';
     return;
   }
-  if ((view === 'account' || view === 'edit-name') && !user) view = 'signin';
+  if (['account', 'edit-name', 'new-password'].includes(view) && !user) view = 'signin';
   body.innerHTML = views();
   renderSyncStatus();
   body.classList.toggle('busy', busy);
@@ -251,7 +314,9 @@ const value = (id) => document.getElementById(id)?.value.trim() ?? '';
 function friendly(err) {
   const text = errorText(err);
   if (/invalid login credentials/i.test(text)) return 'Wrong email or password.';
-  if (/token has expired|invalid.*otp|otp.*invalid/i.test(text)) return 'That code is wrong or has expired. Ask for a new one.';
+  if (/token has expired|link is invalid|invalid.*otp|otp.*invalid/i.test(text)) return 'That code or link is wrong, was already used, or has expired. Ask for a new one.';
+  if (/not authorized|email sending is not allowed/i.test(text)) return 'inmo can\'t send email to that address yet.';
+  if (/rate limit/i.test(text)) return 'Too many emails were sent. Try again in an hour.';
   if (/already registered/i.test(text)) return 'There\'s already an account with that email. Sign in instead.';
   if (/failed to fetch|network/i.test(text)) return 'Can\'t reach the server. Check your internet connection.';
   return text;
@@ -274,10 +339,23 @@ async function run(fn) {
   }
 }
 
+// After a reset's code or link has signed `who` in.
+async function setNewPassword(sb, who, password) {
+  const { error } = await sb.auth.updateUser({ password });
+  await signedIn(who);
+  if (error) {
+    if (user) view = 'new-password';
+    renderAccount();
+    throw error;
+  }
+  if (user) view = 'account';
+  showToast('Password changed', { message: user ? 'You\'re signed in.' : '' });
+}
+
 const SUBMIT = {
   signin: () => run(async (sb) => {
     pendingEmail = value('acc-email');
-    const { error } = await sb.auth.signInWithPassword({ email: pendingEmail, password: document.getElementById('acc-password').value });
+    const { data, error } = await sb.auth.signInWithPassword({ email: pendingEmail, password: document.getElementById('acc-password').value });
     if (error && /email not confirmed/i.test(error.message)) {
       await sb.auth.resend({ type: 'signup', email: pendingEmail, options: linkOptions });
       view = 'verify';
@@ -285,7 +363,8 @@ const SUBMIT = {
       return;
     }
     if (error) throw error;
-    showToast('Signed in');
+    await signedIn(data.user);
+    if (user) showToast('Signed in');
   }),
   signup: () => run(async (sb) => {
     pendingEmail = value('acc-email');
@@ -296,28 +375,40 @@ const SUBMIT = {
     });
     if (error) throw error;
     // With email confirmation on, there's no session until the code is entered.
-    if (!data.session) view = 'verify';
-    else showToast('Account created');
+    if (!data.session) {
+      view = 'verify';
+      return;
+    }
+    await signedIn(data.user);
+    if (user) showToast('Account created');
   }),
   verify: () => run(async (sb) => {
-    const { error } = await sb.auth.verifyOtp({ email: pendingEmail, token: value('acc-code'), type: 'signup' });
+    const { data, error } = await sb.auth.verifyOtp({ email: pendingEmail, token: value('acc-code'), type: 'signup' });
     if (error) throw error;
-    showToast('Email confirmed', { message: 'You\'re signed in.' });
+    await signedIn(data.user);
+    showToast('Email confirmed', { message: user ? 'You\'re signed in.' : '' });
   }),
   reset: () => run(async (sb) => {
     pendingEmail = value('acc-email');
-    const { error } = await sb.auth.resetPasswordForEmail(pendingEmail);
+    const { error } = await sb.auth.resetPasswordForEmail(pendingEmail, EMAIL_LINK_LANDING ? { redirectTo: EMAIL_LINK_LANDING } : {});
     if (error) throw error;
     view = 'reset-verify';
   }),
   'reset-verify': () => run(async (sb) => {
     const password = document.getElementById('acc-password').value;
-    const { error } = await sb.auth.verifyOtp({ email: pendingEmail, token: value('acc-code'), type: 'recovery' });
+    const pasted = parseReset(value('acc-code'));
+    if (!pasted) throw new Error(EMAIL_CODES ? 'Enter the code from the email.' : 'That isn\'t the link from the email. Copy the whole link and try again.');
+    if (pasted.expired) throw new Error('That link was already used or has expired. Ask for a new one.');
+    const { data, error } = pasted.session
+      ? await sb.auth.setSession(pasted.session)
+      : await sb.auth.verifyOtp(pasted.tokenHash
+        ? { token_hash: pasted.tokenHash, type: 'recovery' }
+        : { email: pendingEmail, token: pasted.code, type: 'recovery' });
     if (error) throw error;
-    const { error: updateError } = await sb.auth.updateUser({ password });
-    if (updateError) throw updateError;
-    view = 'account';
-    showToast('Password changed', { message: 'You\'re signed in.' });
+    await setNewPassword(sb, data.user, password);
+  }),
+  'new-password': () => run(async (sb) => {
+    await setNewPassword(sb, user, document.getElementById('acc-password').value);
   }),
   name: () => run(async (sb) => {
     const name = value('acc-name').slice(0, 40);
@@ -337,7 +428,8 @@ const ACTIONS = {
   }),
   signout: () => run(async (sb) => {
     await clearStatus();
-    const { error } = await sb.auth.signOut();
+    // This computer only: without a scope, Supabase signs out every device.
+    const { error } = await sb.auth.signOut({ scope: 'local' });
     if (error) throw error;
     user = null;
     profile = null;

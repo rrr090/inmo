@@ -185,13 +185,33 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 
 // ---------- Which account this database syncs with ----------
 
+#[derive(Debug, PartialEq)]
+pub enum Link {
+    // Already linked to this account.
+    Same,
+    // Newly linked to it.
+    New,
+    // Not linked: the data here was synced with a different account.
+    OtherAccount,
+}
+
 // The first sync with an account, or with a different account than last time,
 // starts over: every local row is uploaded and everything is downloaded again.
-pub fn link_account(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> {
+// With a different account, that puts one person's data in another's account, so
+// it's only done when they've said to `combine` them (or there's nothing here).
+pub fn link_account(conn: &Connection, user_id: &str, combine: bool) -> rusqlite::Result<Link> {
     let current: Option<String> =
         conn.query_row("SELECT value FROM sync_meta WHERE key = 'user_id'", [], |r| r.get(0)).optional()?;
     if current.as_deref() == Some(user_id) {
-        return Ok(false);
+        return Ok(Link::Same);
+    }
+    let has_data: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM courses) OR EXISTS (SELECT 1 FROM study_sessions) OR EXISTS (SELECT 1 FROM tasks)",
+        [],
+        |r| r.get(0),
+    )?;
+    if current.is_some() && has_data && !combine {
+        return Ok(Link::OtherAccount);
     }
     let tx = conn.unchecked_transaction()?;
     for t in &TABLES {
@@ -200,7 +220,7 @@ pub fn link_account(conn: &Connection, user_id: &str) -> rusqlite::Result<bool> 
     tx.execute("DELETE FROM sync_meta WHERE key LIKE 'cursor:%'", [])?;
     tx.execute("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('user_id', ?)", [user_id])?;
     tx.commit()?;
-    Ok(true)
+    Ok(Link::New)
 }
 
 // ---------- Uploading ----------
@@ -497,10 +517,10 @@ pub fn after_restore(conn: &Connection, before: &BeforeRestore) -> rusqlite::Res
 // ---------- Commands (src/sync.js) ----------
 
 #[tauri::command(async)]
-pub fn sync_link(db: State<'_, Db>, user_id: String) -> CmdResult<Value> {
+pub fn sync_link(db: State<'_, Db>, user_id: String, combine: bool) -> CmdResult<Value> {
     let conn = db.0.lock().map_err(err)?;
-    let restarted = link_account(&conn, &user_id).map_err(err)?;
-    Ok(json!({ "restarted": restarted }))
+    let link = link_account(&conn, &user_id, combine).map_err(err)?;
+    Ok(json!({ "otherAccount": link == Link::OtherAccount }))
 }
 
 #[tauri::command(async)]
@@ -682,15 +702,29 @@ mod tests {
     }
 
     #[test]
-    fn linking_another_account_uploads_everything_again() {
+    fn linking_another_account_asks_then_uploads_everything_again() {
         let conn = db();
         conn.execute("INSERT INTO courses (id, title, code) VALUES ('c1', 'A', 'A1')", []).unwrap();
-        assert!(link_account(&conn, "user-1").unwrap());
+        // The first account takes the data that's here without asking.
+        assert_eq!(link_account(&conn, "user-1", false).unwrap(), Link::New);
         push_all(&conn);
-        assert!(!link_account(&conn, "user-1").unwrap());
+        assert_eq!(link_account(&conn, "user-1", false).unwrap(), Link::Same);
         assert!(rows(&pending(&conn, 100).unwrap(), "courses").is_empty());
-        assert!(link_account(&conn, "user-2").unwrap());
+
+        // Another one doesn't, and refusing leaves the first one linked.
+        assert_eq!(link_account(&conn, "user-2", false).unwrap(), Link::OtherAccount);
+        assert!(rows(&pending(&conn, 100).unwrap(), "courses").is_empty());
+        assert_eq!(link_account(&conn, "user-1", false).unwrap(), Link::Same);
+
+        assert_eq!(link_account(&conn, "user-2", true).unwrap(), Link::New);
         assert_eq!(rows(&pending(&conn, 100).unwrap(), "courses").len(), 1);
+    }
+
+    #[test]
+    fn another_account_links_freely_when_there_is_no_data() {
+        let conn = db();
+        assert_eq!(link_account(&conn, "user-1", false).unwrap(), Link::New);
+        assert_eq!(link_account(&conn, "user-2", false).unwrap(), Link::New);
     }
 
     fn wall_ms() -> i64 {
@@ -759,7 +793,7 @@ mod tests {
         assert!(rows(&pending(&conn, 100).unwrap(), "settings").is_empty());
         // Neither is deleting a setting that isn't synced, nor linking an account.
         conn.execute("DELETE FROM settings WHERE key = 'close_to_tray'", []).unwrap();
-        link_account(&conn, "user-1").unwrap();
+        link_account(&conn, "user-1", false).unwrap();
         assert_eq!(rows(&pending(&conn, 100).unwrap(), "settings").len(), 1);
 
         // The account can't change settings that belong to the computer.

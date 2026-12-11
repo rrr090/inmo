@@ -70,7 +70,9 @@
     restoreBackup: () => invoke('restore_backup'),
 
     // Sync with an account (src/sync.js, src-tauri/src/sync.rs)
-    syncLink: (userId) => invoke('sync_link', { userId }),
+    // Returns { otherAccount: true }, changing nothing, if the data here was synced
+    // with a different account and `combine` isn't set.
+    syncLink: (userId, combine = false) => invoke('sync_link', { userId, combine }),
     syncPending: () => invoke('sync_pending'),
     syncMarkPushed: (table, rows) => invoke('sync_mark_pushed', { table, rows }),
     syncApply: (table, rows, cursor) => invoke('sync_apply', { table, rows, cursor }),

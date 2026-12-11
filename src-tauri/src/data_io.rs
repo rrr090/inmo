@@ -451,7 +451,7 @@ mod tests {
         let backup = dir.join("backup.db");
 
         let mut conn = test_conn();
-        sync::link_account(&conn, "user-1").unwrap();
+        sync::link_account(&conn, "user-1", false).unwrap();
         conn.execute("INSERT INTO courses (id, title, code) VALUES ('c1', 'Before', 'C1')", []).unwrap();
         push_all(&conn);
         conn.execute("INSERT INTO sync_meta (key, value) VALUES ('cursor:courses', 'early')", []).unwrap();

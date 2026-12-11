@@ -103,7 +103,7 @@ grant execute on function public.delete_my_account() to authenticated;
 -- Subjects, tasks and sessions, one row per row in the app's local database,
 -- keyed by the account and the row's id there. The app uploads changed rows
 -- and downloads rows changed since its last sync (by server_ts). A delete is
--- kept as a row with deleted = true, so other devices learn of it. When two
+-- kept as an emptied row with deleted = true, so other devices learn of it. When two
 -- devices change the same row, the change with the later updated_at (in ms,
 -- by the server's clock as the app measures it) wins; an older one is ignored.
 
@@ -183,6 +183,9 @@ create table if not exists public.settings (
 -- an update older than what's stored. A change time more than five minutes in
 -- the future comes from a clock set ahead (apps before 1.5 use their own
 -- clock); it's taken as now, so it can't beat every later edit.
+--
+-- A deleted row is emptied: the app only sends its id, which would leave the
+-- text of a deleted note or task here for good.
 create or replace function public.sync_row_write()
 returns trigger
 language plpgsql
@@ -199,6 +202,16 @@ begin
       return null;
     end if;
     new.user_id = old.user_id;
+  end if;
+  if new.deleted then
+    -- The content columns of all four tables; each ignores the ones it lacks.
+    new = jsonb_populate_record(new, '{
+      "title": null, "code": null, "weekly_goal_seconds": null, "archived": null, "exam_date": null,
+      "exam_target_seconds": null, "term": null, "color": null,
+      "course_id": null, "text": null, "completed": null, "due_date": null, "position": null, "completed_at": null,
+      "duration": null, "created_at": null, "note": null, "task_id": null,
+      "value": null
+    }'::jsonb);
   end if;
   new.server_ts = clock_timestamp();
   return new;
@@ -227,6 +240,16 @@ begin
   end loop;
 end;
 $$;
+
+-- Rows deleted before deleted rows were emptied. The trigger does the emptying.
+update public.courses set deleted = true
+  where deleted and (title, code, weekly_goal_seconds, archived, exam_date, exam_target_seconds, term, color) is distinct from (null, null, null, null, null, null, null, null);
+update public.tasks set deleted = true
+  where deleted and (course_id, text, completed, due_date, position, completed_at) is distinct from (null, null, null, null, null, null);
+update public.sessions set deleted = true
+  where deleted and (course_id, duration, created_at, note, task_id) is distinct from (null, null, null, null, null);
+update public.settings set deleted = true
+  where deleted and value is not null;
 
 -- ---------- Friends ----------
 --
