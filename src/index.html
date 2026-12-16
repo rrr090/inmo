@@ -81,9 +81,16 @@
         <span id="timer-course-badge" class="timer-course-badge" title="The subject the timer logs to. Pick another in the library."></span>
 
         <div class="timer-ring" id="timer-ring">
+          <div class="timer-ring-glow" aria-hidden="true"></div>
+          <div class="timer-ring-burst" aria-hidden="true"></div>
           <svg viewBox="0 0 120 120" aria-hidden="true">
+            <g class="timer-ring-ticks" id="timer-ring-ticks"></g>
             <circle class="timer-ring-track" cx="60" cy="60" r="54"></circle>
             <circle class="timer-ring-fill" id="timer-ring-fill" cx="60" cy="60" r="54" pathLength="100"></circle>
+            <g class="timer-ring-head" id="timer-ring-head">
+              <circle class="timer-ring-head-dot" cx="114" cy="60" r="4"></circle>
+              <circle class="timer-ring-head-core" cx="114" cy="60" r="1.6"></circle>
+            </g>
           </svg>
           <div class="timer-ring-center">
             <div class="time-display" id="timer-display">00:00:00</div>
@@ -201,8 +208,16 @@
       </div>
 
       <div class="section-box">
-        <h3>Activity, last 90 days</h3>
-        <div class="heatmap-container" id="heatmap-grid"></div>
+        <div class="section-head">
+          <h3>Activity, last 90 days</h3>
+          <div class="scale-legend heat-legend" aria-hidden="true">
+            Less <span class="heatmap-day"></span><span class="heatmap-day l1"></span><span class="heatmap-day l2"></span><span class="heatmap-day l3"></span><span class="heatmap-day l4"></span> More
+          </div>
+        </div>
+        <div class="activity">
+          <div class="calendar" id="heatmap-grid"></div>
+          <div class="activity-stats" id="activity-stats"></div>
+        </div>
       </div>
 
       <div class="analytics-two-col">

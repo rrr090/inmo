@@ -1283,3 +1283,101 @@
     .friend-request-actions .btn-primary { padding: 6px 14px; font-size: 12px; }
     .friend-request-actions .btn-secondary { padding: 6px 10px; font-size: 12px; }
     @media (max-width: 760px) { .friend-stats > div:nth-child(2) { display: none; } }
+
+    /* ---------- Visual refresh: subject-colored timer, dial, goal moment, calendar heatmap ---------- */
+
+    /* The ring's color: the daily-goal green at rest, the subject's color while
+       a session runs, blue on a break. */
+    .timer-section { --ring: var(--accent); }
+    .timer-section.running { --ring: var(--subject-color, var(--accent)); }
+    .timer-section.on-break { --ring: var(--info); }
+    .timer-section:has(.play-btn.running), .timer-section.running {
+      border-color: color-mix(in srgb, var(--ring) 40%, transparent);
+      box-shadow: 0 0 34px color-mix(in srgb, var(--ring) 10%, transparent);
+    }
+    .timer-section.running::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--ring) 9%, transparent), transparent 60%);
+    }
+    .timer-section > * { position: relative; }
+    .timer-ring-fill, .timer-section.on-break .timer-ring-fill {
+      stroke: var(--ring);
+      filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ring) 40%, transparent));
+    }
+    .timer-ring.full .timer-ring-caption { color: var(--ring); }
+
+    /* The ring's glow and the head's would be cut off at the SVG's edge. */
+    .timer-ring svg { overflow: visible; }
+
+    /* The dial: minute ticks inside the track */
+    .timer-ring-ticks line { stroke: color-mix(in srgb, var(--overlay) 10%, transparent); stroke-width: 0.6; stroke-linecap: round; }
+    .timer-ring-ticks line.major { stroke: color-mix(in srgb, var(--overlay) 22%, transparent); stroke-width: 0.9; }
+    .timer-section.running .timer-ring-ticks line.major { stroke: color-mix(in srgb, var(--ring) 45%, transparent); }
+
+    /* The head at the leading end of the arc; it turns with the fill. */
+    .timer-ring-head {
+      transform-origin: 60px 60px; transform: rotate(0deg); opacity: 0;
+      transition: transform 0.6s ease, opacity 0.3s ease;
+    }
+    .timer-ring circle.timer-ring-head-dot { fill: var(--ring); stroke: none; filter: drop-shadow(0 0 4px var(--ring)); }
+    .timer-ring circle.timer-ring-head-core { fill: var(--bg-card); stroke: none; }
+
+    /* A slow glow behind the clock while focusing */
+    .timer-ring-glow {
+      position: absolute; inset: -18%; border-radius: 50%; pointer-events: none;
+      background: radial-gradient(circle, color-mix(in srgb, var(--ring) 20%, transparent) 0%, transparent 62%);
+      opacity: 0; transition: opacity 0.8s ease;
+    }
+    .timer-section.running:not(.paused) .timer-ring-glow { opacity: 1; animation: ring-breathe 5s ease-in-out infinite; }
+    @keyframes ring-breathe { 0%, 100% { transform: scale(0.94); opacity: 0.75; } 50% { transform: scale(1.04); opacity: 1; } }
+
+    /* Today's goal reached mid-session: the ring pulses once and sends out a wave. */
+    .timer-ring-burst {
+      position: absolute; inset: 4px; border-radius: 50%; pointer-events: none;
+      border: 3px solid var(--ring); opacity: 0;
+    }
+    .timer-ring.celebrate .timer-ring-burst { animation: ring-burst 1.4s cubic-bezier(0.2, 0.7, 0.3, 1) forwards; }
+    .timer-ring.celebrate svg { animation: ring-pop 0.7s ease; }
+    .timer-ring.celebrate .timer-ring-caption { animation: caption-glow 1.6s ease; }
+    @keyframes ring-burst { 0% { opacity: 0.9; transform: scale(0.96); } 100% { opacity: 0; transform: scale(1.35); border-width: 1px; } }
+    @keyframes ring-pop { 40% { transform: rotate(-90deg) scale(1.05); } }
+    @keyframes caption-glow { 30% { color: var(--ring); text-shadow: 0 0 12px color-mix(in srgb, var(--ring) 60%, transparent); } }
+
+    /* The streak flame flickers while a streak is on */
+    .streak-chip.on > [data-icon] { transform-origin: 50% 85%; animation: flame-flicker 2.6s ease-in-out infinite; }
+    @keyframes flame-flicker {
+      0%, 100% { transform: rotate(-3deg) scale(1); }
+      30% { transform: rotate(3deg) scale(1.08, 0.96); }
+      55% { transform: rotate(-1deg) scale(0.96, 1.06); }
+      80% { transform: rotate(2deg) scale(1.03); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .timer-section.running:not(.paused) .timer-ring-glow, .streak-chip.on > [data-icon] { animation: none; }
+      .timer-ring.celebrate .timer-ring-burst, .timer-ring.celebrate svg, .timer-ring.celebrate .timer-ring-caption { animation: none; }
+    }
+
+    /* Activity calendar (analytics.js renderHeatmap) */
+    .heat-legend { margin-top: 0; }
+    .heat-legend .heatmap-day { width: 12px; height: 12px; }
+    .heat-legend .heatmap-day:hover { transform: none; }
+    .activity { display: flex; flex-wrap: wrap; align-items: center; gap: 20px 32px; }
+    .calendar {
+      display: grid; gap: 4px;
+      grid-template-columns: 28px repeat(var(--weeks, 14), 18px);
+      grid-template-rows: 14px repeat(7, 18px);
+    }
+    .calendar .heatmap-day { width: 18px; height: 18px; border-radius: 4px; }
+    .calendar .heatmap-day.today { outline: 2px solid var(--text-main); outline-offset: 1px; }
+    .calendar-weekday { font-size: 10px; font-weight: 600; color: var(--text-sub); display: flex; align-items: center; }
+    .calendar-month { font-size: 10px; font-weight: 700; color: var(--text-sub); white-space: nowrap; overflow: visible; width: 0; }
+    .activity-stats { flex: 1; min-width: 260px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .activity-stat {
+      display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; min-width: 0;
+      background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: 10px;
+    }
+    .activity-stat span { font-size: 10px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: var(--text-sub); }
+    .activity-stat b { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .activity-stat b small { font-size: 12px; font-weight: 600; color: var(--text-sub); }
+    .activity-stat em { font-style: normal; font-size: 11px; color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .activity-stat .goal-bar { margin-top: 6px; }

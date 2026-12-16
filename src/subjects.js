@@ -145,6 +145,8 @@ export function renderTimerCourseBadge() {
   if (!el) return;
   const course = getActiveCourse();
   el.style.setProperty('--subject-color', courseColor(course));
+  // The timer card takes it too: a running session's ring and glow are in its color.
+  document.querySelector('.timer-section')?.style.setProperty('--subject-color', courseColor(course));
   el.innerHTML = course
     ? `${swatch(course)}<span class="badge-code">${escapeHtml(course.code)}</span> <span class="badge-sep">—</span> <span class="badge-title">${escapeHtml(course.title)}</span>`
     : '<span class="badge-none">No subject selected</span>';

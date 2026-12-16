@@ -21,7 +21,28 @@ function drawDeferred() {
   applySnapshot(snap);
 }
 
+// The dial: a tick for each minute, longer every five. Drawn once.
+function drawRingTicks() {
+  const g = document.getElementById('timer-ring-ticks');
+  if (!g || g.childElementCount) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const a = (i / 60) * 2 * Math.PI;
+    const r1 = major ? 43 : 45;
+    const r2 = 47.5;
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', (60 + r1 * Math.cos(a)).toFixed(2));
+    line.setAttribute('y1', (60 + r1 * Math.sin(a)).toFixed(2));
+    line.setAttribute('x2', (60 + r2 * Math.cos(a)).toFixed(2));
+    line.setAttribute('y2', (60 + r2 * Math.sin(a)).toFixed(2));
+    if (major) line.setAttribute('class', 'major');
+    g.appendChild(line);
+  }
+}
+
 export async function initTimer() {
+  drawRingTicks();
   window.api.onTimerState((snap) => {
     if (document.hidden && snap) {
       state.timer = snap; // keep the data current; only the drawing waits
@@ -63,6 +84,7 @@ function applySnapshot(snap) {
     btn.title = onBreak ? 'Skip break' : running ? 'Stop and save' : 'Start';
   }
   document.querySelector('.timer-section')?.classList.toggle('on-break', onBreak);
+  document.querySelector('.timer-section')?.classList.toggle('running', running);
 
   const paused = running && !!snap.paused;
   const pauseBtn = document.getElementById('pause-btn');
@@ -95,6 +117,21 @@ function applySnapshot(snap) {
   renderWorkingOn();
 
   updateInPageWidget();
+}
+
+// Whether today's goal was met at the last draw of a running focus session;
+// null when the last draw wasn't one, so the goal moment only plays when the
+// goal is crossed while the clock runs, not when the page opens past it.
+let goalMetWhileRunning = null;
+let goalAtLastDraw = null;
+
+function celebrateGoal() {
+  const ring = document.getElementById('timer-ring');
+  if (!ring) return;
+  ring.classList.remove('celebrate');
+  void ring.offsetWidth; // restart the animation
+  ring.classList.add('celebrate');
+  setTimeout(() => ring.classList.remove('celebrate'), 1600);
 }
 
 function todaySeconds() {
@@ -151,6 +188,21 @@ export function renderTimerRing() {
   const pct = Math.min(100, Math.max(0, frac * 100));
   fill.style.strokeDasharray = `${pct} 100`;
   fill.style.opacity = pct > 0 ? '1' : '0'; // a round cap would draw a dot at 0
+  const head = document.getElementById('timer-ring-head');
+  if (head) {
+    head.style.transform = `rotate(${pct * 3.6}deg)`;
+    head.style.opacity = pct > 0 && pct < 100 ? '1' : '0';
+  }
+
+  const focusing = running && !onBreak && !snap.paused;
+  const met = today >= goal && goal > 0;
+  if (focusing) {
+    if (goalMetWhileRunning === false && met && goalAtLastDraw === goal) celebrateGoal();
+    goalMetWhileRunning = met;
+  } else {
+    goalMetWhileRunning = null;
+  }
+  goalAtLastDraw = goal;
   document.getElementById('timer-ring')?.classList.toggle('full', !running && pct >= 100);
   if (caption.textContent !== captionText) caption.textContent = captionText;
   if (status.textContent !== statusText) status.textContent = statusText;

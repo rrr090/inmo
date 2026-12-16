@@ -484,34 +484,102 @@ function renderTrendChart() {
   });
 }
 
+// Under 1h / 1-3h / 3-6h / 6h+, so long days stand out from a typical 2-5h day.
+function heatLevel(secs) {
+  if (secs <= 0) return '';
+  if (secs < 3600) return 'l1';
+  if (secs < 10800) return 'l2';
+  if (secs < 21600) return 'l3';
+  return 'l4';
+}
+
+// A calendar: a column per week (Monday on top), a row per weekday, months
+// labeled above the week they start in. Beside it, what the 90 days add up to.
 function renderHeatmap() {
   const grid = document.getElementById('heatmap-grid');
   if (!grid) return;
   grid.innerHTML = '';
 
-  daysBack(90).forEach(date => {
-    const day = analyticsDays.get(localDateKey(date));
+  const days = daysBack(90);
+  const firstMonday = addDays(days[0], -weekdayIndex(days[0]));
+  const weekOf = date => Math.round((date - firstMonday) / (7 * 86400000));
+  const weeks = weekOf(days[days.length - 1]) + 1;
+  grid.style.setProperty('--weeks', weeks);
+
+  const place = (el, col, row) => { el.style.gridColumn = String(col); el.style.gridRow = String(row); };
+  ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'].forEach((label, i) => {
+    if (!label) return;
+    const el = document.createElement('div');
+    el.className = 'calendar-weekday';
+    el.textContent = label;
+    place(el, 1, i + 2);
+    grid.appendChild(el);
+  });
+
+  const todayKey = localDateKey(new Date());
+  const weekTotals = new Array(weeks).fill(0);
+  let lastMonth = -1;
+  days.forEach(date => {
+    const key = localDateKey(date);
+    const day = analyticsDays.get(key);
     const secs = day ? day.total : 0;
+    const week = weekOf(date);
+    weekTotals[week] += secs;
 
-    const dayDiv = document.createElement('div');
-    dayDiv.className = 'heatmap-day';
+    // Each month is labeled above the week its 1st falls in; the first column
+    // carries the month the calendar opens in, unless a new one starts soon after.
+    const opens = lastMonth === -1;
+    if (opens || date.getDate() === 1) {
+      lastMonth = date.getMonth();
+      const nextFirst = new Date(date.getFullYear(), date.getMonth() + 1, 1);
+      if (!opens || date.getDate() === 1 || weekOf(nextFirst) - week >= 3) {
+        const label = document.createElement('div');
+        label.className = 'calendar-month';
+        label.textContent = date.toLocaleDateString('en-US', { month: 'short' });
+        place(label, week + 2, 1);
+        grid.appendChild(label);
+      }
+    }
 
+    const cell = document.createElement('div');
+    cell.className = `heatmap-day ${heatLevel(secs)}`.trim();
+    if (key === todayKey) cell.classList.add('today');
     const lines = [`${fmtDay(date, true)}: ${secs ? formatCompact(secs) : 'no study'}`];
     if (day) {
       [...day.byCourse.entries()]
         .sort((a, b) => b[1] - a[1])
         .forEach(([courseId, courseSecs]) => lines.push(`${courseCode(courseId)} · ${formatCompact(courseSecs)}`));
     }
-    dayDiv.title = lines.join('\n');
-
-    // Under 1h / 1-3h / 3-6h / 6h+, so long days stand out from a typical 2-5h day.
-    if (secs > 0 && secs < 3600) dayDiv.classList.add('l1');
-    else if (secs >= 3600 && secs < 10800) dayDiv.classList.add('l2');
-    else if (secs >= 10800 && secs < 21600) dayDiv.classList.add('l3');
-    else if (secs >= 21600) dayDiv.classList.add('l4');
-
-    grid.appendChild(dayDiv);
+    cell.title = lines.join('\n');
+    place(cell, week + 2, weekdayIndex(date) + 2);
+    grid.appendChild(cell);
   });
+
+  renderActivityStats(days, weekTotals, firstMonday);
+}
+
+function renderActivityStats(days, weekTotals, firstMonday) {
+  const el = document.getElementById('activity-stats');
+  if (!el) return;
+  const totals = days.map(d => dayTotal(localDateKey(d)));
+  const active = totals.filter(t => t > 0).length;
+  const total = totals.reduce((a, b) => a + b, 0);
+  const bestWeek = weekTotals.reduce((best, secs, i) => (secs > weekTotals[best] ? i : best), 0);
+  const weekStart = addDays(firstMonday, bestWeek * 7);
+  const none = '—';
+  const tiles = [
+    { label: 'Active days', value: `${active} <small>of ${days.length}</small>`, sub: `${Math.round((active / days.length) * 100)}% of days`, pct: active / days.length },
+    { label: 'Total', value: total ? escapeHtml(formatCompact(total)) : none, sub: total ? `${formatCompact(total / days.length)} a day on average` : 'No study yet' },
+    { label: 'Per active day', value: active ? escapeHtml(formatCompact(total / active)) : none, sub: 'on days you studied' },
+    { label: 'Best week', value: weekTotals[bestWeek] ? escapeHtml(formatCompact(weekTotals[bestWeek])) : none, sub: weekTotals[bestWeek] ? `Week of ${fmtDay(weekStart)}` : 'No study yet' },
+  ];
+  el.innerHTML = tiles.map(t => `
+    <div class="activity-stat">
+      <span>${t.label}</span>
+      <b>${t.value}</b>
+      <em>${escapeHtml(t.sub)}</em>
+      ${t.pct !== undefined ? `<div class="goal-bar"><div style="width:${(t.pct * 100).toFixed(1)}%"></div></div>` : ''}
+    </div>`).join('');
 }
 
 function renderSubjectShare() {
