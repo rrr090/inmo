@@ -705,11 +705,18 @@ fn park_ticker() {
 
 // Sends the current state to every window, the tray and the floating widget.
 pub fn broadcast(app: &AppHandle, snap: &Value) {
+    static WAS_STUDYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     wake_ticker();
     let _ = app.emit("timer-state", snap.clone());
     crate::tray::update(app, snap);
-    if snap["isStudying"] == Value::Bool(false) {
+    let studying = snap["isStudying"] == Value::Bool(true);
+    let was = WAS_STUDYING.swap(studying, std::sync::atomic::Ordering::SeqCst);
+    if !studying {
         crate::destroy_mini_widget(app);
+    } else if !was {
+        // Started from the tray or the shortcut with the window away: the
+        // widget would otherwise wait for the next minimize.
+        crate::widget_if_studying(app);
     }
 }
 

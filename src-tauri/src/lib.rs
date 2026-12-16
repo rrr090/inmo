@@ -30,25 +30,41 @@ fn setting_on(app: &AppHandle, key: &str) -> bool {
     app.try_state::<Db>().and_then(|db| db.0.lock().ok().map(|c| db::setting_bool(&c, key, false))).unwrap_or(false)
 }
 
-// Shows the floating timer when the main window goes out of sight (minimized or
-// hidden to the tray) during a session, if that's turned on.
-fn widget_if_studying(app: &AppHandle) {
-    let studying =
-        app.try_state::<Timer>().and_then(|t| t.0.lock().ok().map(|s| s.phase != Phase::Idle)).unwrap_or(false);
-    if studying && setting_on(app, MINI_WIDGET_SETTING_KEY) {
-        let app = app.clone();
-        // Creating a window from inside the event loop's own callback can
-        // deadlock on Windows, so hand it off.
-        tauri::async_runtime::spawn(async move {
-            show_mini_widget(&app);
-            // Send the current time right away rather than on the next tick.
-            let snap = timer::snapshot_now(&app);
-            timer::broadcast(&app, &snap);
-        });
-    }
+// Whether the main window is out of sight: minimized, or hidden to the tray.
+fn main_out_of_sight(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN_LABEL)
+        .map(|w| w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true))
+        .unwrap_or(false)
+}
+
+// Shows the floating timer while the main window is out of sight (minimized or
+// hidden to the tray) during a session, if that's turned on. Called when the
+// window goes away, and when a session starts from the tray or the shortcut
+// while it's away.
+pub fn widget_if_studying(app: &AppHandle) {
+    let app = app.clone();
+    // Creating a window from inside the event loop's own callback can
+    // deadlock on Windows, and the callers may hold the timer, so hand it off.
+    tauri::async_runtime::spawn(async move {
+        let studying =
+            app.try_state::<Timer>().and_then(|t| t.0.lock().ok().map(|s| s.phase != Phase::Idle)).unwrap_or(false);
+        // Checked here rather than by the caller: the window may have come back
+        // (or the session ended) before this ran.
+        if !studying || !main_out_of_sight(&app) || !setting_on(&app, MINI_WIDGET_SETTING_KEY) {
+            return;
+        }
+        show_mini_widget(&app);
+        // Send the current time right away rather than on the next tick (the
+        // widget also asks for it when its page loads).
+        let snap = timer::snapshot_now(&app);
+        timer::broadcast(&app, &snap);
+    });
 }
 
 // ---------- Floating timer widget ----------
+
+const WIDGET_W: f64 = 260.0;
+const WIDGET_H: f64 = 92.0;
 
 fn show_mini_widget(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MINI_LABEL) {
@@ -57,21 +73,28 @@ fn show_mini_widget(app: &AppHandle) {
     }
     let mut builder = WebviewWindowBuilder::new(app, MINI_LABEL, WebviewUrl::App("src/mini-widget.html".into()))
         .title("Mini Timer")
-        .inner_size(240.0, 84.0)
+        .inner_size(WIDGET_W, WIDGET_H)
         .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
         .decorations(false)
         .transparent(true)
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false);
-    // Bottom-right corner of the primary screen's work area.
-    if let Ok(Some(monitor)) = app.primary_monitor() {
+    // Bottom-right corner of the work area of the screen inmo was on, so it
+    // doesn't land on another monitor; the primary one if that's unknown.
+    let monitor = app
+        .get_webview_window(MAIN_LABEL)
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
         let scale = monitor.scale_factor();
         let area = monitor.work_area();
         let pos = area.position.to_logical::<f64>(scale);
         let size = area.size.to_logical::<f64>(scale);
-        builder = builder.position(pos.x + size.width - 260.0, pos.y + size.height - 110.0);
+        builder = builder.position(pos.x + size.width - WIDGET_W - 12.0, pos.y + size.height - WIDGET_H - 12.0);
     }
     if let Err(e) = builder.build() {
         eprintln!("Failed to create mini widget: {e}");
@@ -102,6 +125,11 @@ fn restore_main_window(app: AppHandle) {
 #[tauri::command(async)]
 fn stop_timer_from_widget(app: AppHandle) -> Result<(), String> {
     timer::with_timer(&app, |state, conn, now| {
+        // Leaving a study room asks first, in the main window; the widget
+        // doesn't offer Stop in a room, and this keeps an old page from doing it.
+        if state.room.is_some() {
+            return Ok(((), vec![]));
+        }
         let ev = timer::stop(state, conn, now)?;
         Ok(((), vec![ev]))
     })?;
@@ -203,6 +231,10 @@ pub fn run() {
                 WindowEvent::Resized(_) => {
                     if window.is_minimized().unwrap_or(false) {
                         widget_if_studying(&app);
+                    } else if window.is_visible().unwrap_or(false) {
+                        // Restored without taking focus (from the taskbar's
+                        // thumbnail, say): the widget isn't needed any more.
+                        destroy_mini_widget(&app);
                     }
                 }
                 WindowEvent::CloseRequested { api, .. } if setting_on(&app, CLOSE_TO_TRAY_KEY) => {

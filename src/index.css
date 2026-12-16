@@ -593,6 +593,10 @@
       animation: mini-timer-pulse 1.2s infinite ease-in-out;
     }
     @keyframes mini-timer-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .mini-timer-dot.paused { animation: none; opacity: 0.4; box-shadow: none; }
+    .mini-timer-widget.on-break { border-color: var(--info); box-shadow: 0 4px 20px color-mix(in srgb, var(--info) 25%, transparent); }
+    .mini-timer-widget.on-break .mini-timer-dot { background: var(--info); box-shadow: 0 0 8px var(--info); }
+    @media (prefers-reduced-motion: reduce) { .mini-timer-dot { animation: none; } }
     .mini-timer-time { font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 14px; letter-spacing: -0.5px; }
     .mini-timer-course {
       font-size: 11px; color: var(--text-sub); font-weight: 600;

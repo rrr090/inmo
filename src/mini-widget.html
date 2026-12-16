@@ -6,111 +6,113 @@
 <script src="theme-boot.js"></script>
 <style>
   :root {
-    --w-bg: rgba(17, 17, 22, 0.94);
+    --w-bg: rgba(17, 17, 22, 0.96);
     --w-text: #f3f4f6;
     --w-sub: #9ca3af;
     --w-accent: #10b981;
+    --w-info: #60a5fa;
     --w-danger: #ef4444;
-    --w-shadow: rgba(0, 0, 0, 0.5);
+    --w-btn: rgba(255, 255, 255, 0.06);
+    --w-btn-hover: rgba(255, 255, 255, 0.12);
+    --w-shadow: rgba(0, 0, 0, 0.45);
   }
   :root[data-theme="light"] {
-    --w-bg: rgba(255, 255, 255, 0.96);
+    --w-bg: rgba(255, 255, 255, 0.97);
     --w-text: #111827;
     --w-sub: #4b5563;
     --w-accent: #047857;
+    --w-info: #2563eb;
     --w-danger: #dc2626;
-    --w-shadow: rgba(15, 23, 42, 0.2);
+    --w-btn: rgba(15, 23, 42, 0.05);
+    --w-btn-hover: rgba(15, 23, 42, 0.1);
+    --w-shadow: rgba(15, 23, 42, 0.18);
   }
   html, body {
-    margin: 0; padding: 0;
+    margin: 0; padding: 0; height: 100%;
     background: transparent;
     font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
     overflow: hidden;
-    -webkit-user-select: none;
+    -webkit-user-select: none; user-select: none;
   }
+  /* The window is a little larger than the card, so its shadow isn't cut off. */
+  body { padding: 4px 8px 8px 4px; box-sizing: border-box; }
 
   .widget {
-    width: 240px;
-    height: 84px;
+    --c: var(--w-accent);
+    height: 100%;
     background: var(--w-bg);
-    border: 1px solid color-mix(in srgb, var(--w-accent) 50%, transparent);
+    border: 1px solid color-mix(in srgb, var(--c) 50%, transparent);
     border-radius: 14px;
-    box-shadow: 0 8px 24px var(--w-shadow);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    padding: 12px 16px;
+    box-shadow: 0 4px 10px var(--w-shadow);
+    display: flex; flex-direction: column; justify-content: center; gap: 3px;
+    padding: 10px 10px 10px 16px;
     box-sizing: border-box;
     color: var(--w-text);
     cursor: pointer;
+    transition: border-color 0.3s ease;
   }
+  .widget.break { --c: var(--w-info); }
 
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .left {
-    display: flex;
-    align-items: center;
-  }
-
+  .row { display: flex; align-items: center; gap: 8px; }
   .dot {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: var(--w-accent);
-    box-shadow: 0 0 8px var(--w-accent);
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+    background: var(--c); box-shadow: 0 0 8px var(--c);
     animation: pulse 1.2s infinite ease-in-out;
-    margin-right: 8px;
-    flex-shrink: 0;
   }
-
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
+  .widget.paused .dot { animation: none; opacity: 0.4; box-shadow: none; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
   .time {
+    flex: 1; min-width: 0;
     font-family: 'Consolas', 'JetBrains Mono', monospace;
-    font-weight: 700;
-    font-size: 22px;
-    letter-spacing: -0.5px;
+    font-weight: 700; font-size: 22px; letter-spacing: -0.5px;
+    font-variant-numeric: tabular-nums;
   }
+  .widget.paused .time { opacity: 0.5; }
+  .widget.break .time { color: var(--w-info); }
 
   .course {
-    font-size: 11px;
-    color: var(--w-sub);
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    margin-top: 4px;
+    font-size: 11px; color: var(--w-sub); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    padding-left: 16px;
   }
 
-  .stop-btn {
-    background: color-mix(in srgb, var(--w-danger) 15%, transparent);
-    border: 1px solid color-mix(in srgb, var(--w-danger) 50%, transparent);
-    color: var(--w-danger);
-    border-radius: 6px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
-    padding: 5px 9px;
-    cursor: pointer;
+  button {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; padding: 0; flex-shrink: 0;
+    border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+    background: var(--w-btn); color: var(--w-text);
+    transition: background 0.15s ease;
   }
-  .stop-btn:hover { background: color-mix(in srgb, var(--w-danger) 30%, transparent); }
+  button:hover { background: var(--w-btn-hover); }
+  button svg { width: 14px; height: 14px; fill: currentColor; pointer-events: none; }
+  .stop-btn {
+    color: var(--w-danger);
+    background: color-mix(in srgb, var(--w-danger) 14%, transparent);
+    border-color: color-mix(in srgb, var(--w-danger) 40%, transparent);
+  }
+  .stop-btn:hover { background: color-mix(in srgb, var(--w-danger) 26%, transparent); }
+  .widget.break .stop-btn {
+    color: var(--w-info);
+    background: color-mix(in srgb, var(--w-info) 14%, transparent);
+    border-color: color-mix(in srgb, var(--w-info) 40%, transparent);
+  }
+  .pause-btn.paused { color: var(--w-accent); }
+  .is-hidden { display: none !important; }
+  button:focus-visible { outline: 2px solid var(--c); outline-offset: 1px; }
+
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
 </style>
 </head>
 <body>
-  <div class="widget" id="widget" title="Click to return to INMO">
+  <div class="widget" id="widget" title="Open inmo">
     <div class="row">
-      <div class="left">
-        <span class="dot"></span>
-        <span class="time" id="time">00:00:00</span>
-      </div>
-      <button class="stop-btn" id="stop-btn">STOP</button>
+      <span class="dot"></span>
+      <span class="time" id="time">--:--</span>
+      <button class="pause-btn is-hidden" id="pause-btn" title="Pause" aria-label="Pause"></button>
+      <button class="stop-btn is-hidden" id="stop-btn" title="Stop and save" aria-label="Stop and save"></button>
     </div>
-    <div class="course" id="course">No active subject</div>
+    <div class="course" id="course"></div>
   </div>
 
   <script src="tauri-mini.js"></script>

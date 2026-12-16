@@ -330,9 +330,11 @@ export function updateInPageWidget() {
     widget.onclick = () => window.switchToTimerPage();
     document.body.appendChild(widget);
   }
-  const label = state.timer.phase === 'break' ? state.timer.courseLabel : (state.timer.courseLabel || '').split(' — ')[0];
+  const onBreak = state.timer.phase === 'break';
+  widget.classList.toggle('on-break', onBreak);
+  const label = onBreak ? (state.timer.longBreak ? 'Long break' : 'Short break') : (state.timer.courseLabel || '').split(' — ')[0];
   widget.innerHTML = `
-    <span class="mini-timer-dot"${state.timer.paused ? ' style="animation:none;opacity:.4"' : ''}></span>
+    <span class="mini-timer-dot${state.timer.paused ? ' paused' : ''}"></span>
     <span class="mini-timer-time">${escapeHtml(state.timer.timeStr)}</span>
     <span class="mini-timer-course">${escapeHtml(label)}</span>
   `;
