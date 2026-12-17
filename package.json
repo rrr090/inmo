@@ -14,7 +14,7 @@
     "chart.js": "^4.6.2"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "esbuild": "0.28.2"
   }
 }
